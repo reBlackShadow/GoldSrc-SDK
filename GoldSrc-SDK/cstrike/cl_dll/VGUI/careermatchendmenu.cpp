@@ -1,3 +1,18 @@
+/*** 
+*
+*	Copyright (c) 1996-2001, Valve LLC. All rights reserved.
+*	
+*	This product contains software technology licensed from Id 
+*	Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc. 
+*	All Rights Reserved.
+*
+*   Use, distribution, and modification of this source code and/or resulting
+*   object code is restricted to non-commercial enhancements to products from
+*   Valve LLC.  All other use, distribution, or modification is prohibited
+*   without written permission from Valve LLC.
+*
+****/
+
 #include "careermatchendmenu.h"
 #include "careermenus.h"
 #include "creditsmenu.h"
@@ -12,14 +27,11 @@
 #include <stdio.h>
 #include <string.h>
 
-extern void IN_ScoreUp();
-
-CCSCareerMatchEndMenu::CCSCareerMatchEndMenu( vgui2::Panel* parent )
-	: CCSCareerBaseMenu( parent, "CSCareerMatchEnd", false )
+CCSCareerMatchEndMenu::CCSCareerMatchEndMenu( vgui2::Panel *parent ) : CCSCareerBaseMenu( parent, "CSCareerMatchEnd", false )
 {
 	bool isCT = true;
-	if ( g_pCareerUI != NULL )
-		isCT = g_pCareerUI->PlayAsCT();
+	if ( g_pCareerUI != NULL && !g_pCareerUI->PlayAsCT() )
+		isCT = false;
 
 	int wins = isCT ? TheCareerMatchStatus.ctWins : TheCareerMatchStatus.tWins;
 	int losses = isCT ? TheCareerMatchStatus.tWins : TheCareerMatchStatus.ctWins;
@@ -27,16 +39,21 @@ CCSCareerMatchEndMenu::CCSCareerMatchEndMenu( vgui2::Panel* parent )
 	char buf[32];
 	sprintf( buf, "#Career_Match_%s", wins > losses ? "Win" : "Lose" );
 	m_pResultLabel = new vgui2::Label( this, "GameResultLabel", buf );
+
 	m_pRetryButton = new vgui2::Button( this, "retry", "" );
 	m_pFinishButton = new vgui2::Button( this, "ok", "" );
+
 	m_pWinsLabel = new vgui2::Label( this, "Wins", "" );
 	m_pLossesLabel = new vgui2::Label( this, "Losses", "" );
+
 	m_pNewPointsLabel = new vgui2::Label( this, "LabelNewPoints", "" );
 	m_pNewLocationsLabel = new vgui2::Label( this, "LabelNewLocations", "" );
+
 	m_pCampaignCompleteLabel = new vgui2::Label( this, "LabelCampaign", "" );
 	m_pMedalEarnedLabel = new vgui2::Label( this, "LabelEarnedMedal", "" );
 	m_pMedalNameLabel = new vgui2::Label( this, "LabelMedalName", "" );
 	m_pMedalPanel = new vgui2::CBitmapImagePanel( this, "PanelMedal", "" );
+
 	m_pMapCompleteLabel[0] = new vgui2::Label( this, "LabelMapComplete1", "" );
 	m_pMapCompleteLabel[1] = new vgui2::Label( this, "LabelMapComplete2", "" );
 	m_pMapCompleteLabel[2] = new vgui2::Label( this, "LabelMapComplete3", "" );
@@ -46,36 +63,26 @@ CCSCareerMatchEndMenu::CCSCareerMatchEndMenu( vgui2::Panel* parent )
 	m_pMapPanel[0] = new vgui2::CBitmapImagePanel( this, "PanelMap1", "" );
 	m_pMapPanel[1] = new vgui2::CBitmapImagePanel( this, "PanelMap2", "" );
 	m_pMapPanel[2] = new vgui2::CBitmapImagePanel( this, "PanelMap3", "" );
+
 	LoadControlSettings( "Resource/UI/CSCareerMatchEnd.res", NULL );
 }
 
-CCSCareerMatchEndMenu::~CCSCareerMatchEndMenu()
+
+CCSCareerMatchEndMenu::~CCSCareerMatchEndMenu( void )
 {
 }
 
-void CCSCareerMatchEndMenu::ShowMap( int index, const char* name )
-{
-	m_pMapCompleteLabel[index]->SetVisible( true );
-	m_pMapLabel[index]->SetVisible( true );
-	m_pMapPanel[index]->SetVisible( true );
-	char buf[64];
-	_snprintf( buf, sizeof( buf ), "gfx/thumbnails/maps/%s", name );
-	m_pMapPanel[index]->setTexture( buf, true );
-	gEngfuncs.Con_DPrintf( "Setting map %d filename to [%s]\n", index, buf );
-	_snprintf( buf, sizeof( buf ), "#Career_Map_%s", name );
-	m_pMapLabel[index]->SetText( buf );
-	gEngfuncs.Con_DPrintf( "Setting map %d label to [%s]\n", index, buf );
-	m_pMapCompleteLabel[index]->MoveToFront();
-}
 
-void CCSCareerMatchEndMenu::Update()
+extern void IN_ScoreUp( void );
+void CCSCareerMatchEndMenu::Update( void )
 {
 	IN_ScoreUp();
-	gEngfuncs.pfnClientCmd( (char*)"-score; -attack; -attack2; -voicerecord\n" );
+
+	gEngfuncs.pfnClientCmd( (char *)"-score; -attack; -attack2; -voicerecord\n" );
 
 	bool isCT = true;
-	if ( g_pCareerUI != NULL )
-		isCT = g_pCareerUI->PlayAsCT();
+	if ( g_pCareerUI != NULL && !g_pCareerUI->PlayAsCT() )
+		isCT = false;
 
 	int wins = isCT ? TheCareerMatchStatus.ctWins : TheCareerMatchStatus.tWins;
 	int losses = isCT ? TheCareerMatchStatus.tWins : TheCareerMatchStatus.ctWins;
@@ -143,7 +150,8 @@ void CCSCareerMatchEndMenu::Update()
 
 			m_pMedalPanel->SetVisible( true );
 			m_pMedalNameLabel->SetVisible( true );
-			switch ( g_pCareerUI->GetDifficulty() )
+			CareerDifficultyType difficulty = g_pCareerUI->GetDifficulty();
+			switch ( difficulty )
 			{
 			case CAREER_DIFFICULTY_EASY:
 				m_pMedalPanel->setTexture( "gfx/career/medals/Medal.01_Active", true );
@@ -190,8 +198,9 @@ void CCSCareerMatchEndMenu::Update()
 			m_pMedalNameLabel->SetVisible( false );
 
 			MapInfo mapInfo[3];
-			int triplet = g_pCareerUI->GetCurrentMapTriplet( mapInfo );
-			if ( mapsUnlocked && triplet >= 0 )
+			int currentMapNum = g_pCareerUI->GetCurrentMapTriplet( mapInfo );
+
+			if ( mapsUnlocked && currentMapNum >= 0 )
 			{
 				m_pNewPointsLabel->SetVisible( true );
 				m_pNewLocationsLabel->SetVisible( true );
@@ -204,11 +213,11 @@ void CCSCareerMatchEndMenu::Update()
 			{
 				m_pNewPointsLabel->SetVisible( true );
 
-				int index = 0;
+				int slot = 0;
 				for ( int i = 0; i < 3; ++i )
 				{
 					if ( mapInfo[i].defeated )
-						ShowMap( index++, mapInfo[i].name );
+						ShowMap( slot++, mapInfo[i].name );
 				}
 			}
 		}
@@ -237,22 +246,48 @@ void CCSCareerMatchEndMenu::Update()
 	gViewPortInterface->CloseTutorTextWindow();
 }
 
-void CCSCareerMatchEndMenu::OnCommand( const char* command )
+
+void CCSCareerMatchEndMenu::ShowMap( int tripletIndex, const char *mapName )
+{
+	m_pMapCompleteLabel[tripletIndex]->SetVisible( true );
+	m_pMapLabel[tripletIndex]->SetVisible( true );
+	m_pMapPanel[tripletIndex]->SetVisible( true );
+
+	const int BufLen = 64;
+	char buf[BufLen];
+
+	_snprintf( buf, sizeof( buf ), "gfx/thumbnails/maps/%s", mapName );
+	m_pMapPanel[tripletIndex]->setTexture( buf, true );
+	gEngfuncs.Con_DPrintf( "Setting map %d filename to [%s]\n", tripletIndex, buf );
+
+	_snprintf( buf, sizeof( buf ), "#Career_Map_%s", mapName );
+	m_pMapLabel[tripletIndex]->SetText( buf );
+	gEngfuncs.Con_DPrintf( "Setting map %d label to [%s]\n", tripletIndex, buf );
+
+	m_pMapCompleteLabel[tripletIndex]->MoveToFront();
+}
+
+
+void CCSCareerMatchEndMenu::OnCommand( const char *command )
 {
 	if ( !_stricmp( command, "Credits" ) )
 	{
 		ShowCreditsMenu( true );
 		OnClose();
+		return;
+	}
+
+	gEngfuncs.pfnClientCmd( (char *)"unpause\n" );
+	if ( _stricmp( command, "vguicancel" ) )
+	{
+		gEngfuncs.pfnClientCmd( (char *)command );
 	}
 	else
 	{
-		gEngfuncs.pfnClientCmd( (char*)"unpause\n" );
-		if ( !_stricmp( command, "vguicancel" ) )
-			gViewPortInterface->HideBackGround();
-		else
-			gEngfuncs.pfnClientCmd( (char*)command );
-		OnClose();
-		vgui2::Frame::OnCommand( command );
-		g_pCareerUI->OnMatchEndMenuClose( strcmp( command, "career_restart" ) == 0 );
+		gViewPortInterface->HideBackGround();
 	}
+	OnClose();
+	vgui2::Frame::OnCommand( command );
+
+	g_pCareerUI->OnMatchEndMenuClose( strcmp( command, "career_restart" ) == 0 );
 }

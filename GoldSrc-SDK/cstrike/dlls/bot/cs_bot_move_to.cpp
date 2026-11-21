@@ -1,181 +1,303 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose:
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #pragma warning( push )
 #pragma warning( disable: 4100 )
 #include "cs_bot.h"
-#pragma warning( pop )
 #include "cs_bot_manager.h"
 #include "hostage.h"
+#pragma warning( pop )
 
-void MoveToState::OnEnter( CCSBot *bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Move to a potentially far away position.
+ */
+void MoveToState::OnEnter( CCSBot *me )
 {
-	if ( bot->IsUsingKnife() && bot->IsWellPastSafe() && !bot->IsHurrying() )
-		bot->Walk();
-	else
-		bot->Run();
-	RouteType route = SAFEST_ROUTE;
-	if ( bot->m_task == CCSBot::TASK_FIND_TICKING_BOMB || bot->m_task == CCSBot::TASK_DEFUSE_BOMB ||
-		bot->m_task == CCSBot::TASK_CHASE_ENEMY )
-		route = FASTEST_ROUTE;
-	bot->ComputePath( TheNavAreaGrid.GetNavArea( &m_goal ), &m_goal, route );
-	m_announcedGoingToPlant = false;
-	m_announcedPlanting = false;
-}
-
-void MoveToState::OnExit( CCSBot *bot )
-{
-	bot->Run();
-	bot->SetDisposition( CCSBot::ENGAGE_AND_INVESTIGATE );
-}
-
-void MoveToState::OnUpdate( CCSBot *bot )
-{
-	if ( bot->m_task == CCSBot::TASK_CHASE_ENEMY )
+	if ( me->IsUsingKnife() && me->IsWellPastSafe() && !me->IsHurrying() )
 	{
-		CBasePlayer *enemy = (CBasePlayer *)(CBaseEntity *)bot->m_taskEntity;
-		if ( !enemy || !enemy->IsAlive() )
+		me->Walk();
+	}
+	else
+	{
+		me->Run();
+	}
+
+	// if we need to find the bomb, get there as quick as we can
+	RouteType route;
+	switch ( me->GetTask() )
+	{
+		case CCSBot::FIND_TICKING_BOMB:
+		case CCSBot::DEFUSE_BOMB:
+		case CCSBot::MOVE_TO_LAST_KNOWN_ENEMY_POSITION:
+			route = FASTEST_ROUTE;
+			break;
+
+		default:
+			route = SAFEST_ROUTE;
+			break;
+	}
+
+	// build path to, or nearly to, goal position
+	me->ComputePath( TheNavAreaGrid.GetNavArea( &m_goalPosition ), &m_goalPosition, route );
+
+	m_radioedPlan = false;
+	m_askedForCover = false;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Move to a potentially far away position.
+ */
+void MoveToState::OnUpdate( CCSBot *me )
+{
+	// assume that we are paying attention and close enough to know our enemy died
+	if ( me->m_task == CCSBot::MOVE_TO_LAST_KNOWN_ENEMY_POSITION )
+	{
+		/// @todo Account for reaction time so we take some time to realized the enemy is dead
+		CBasePlayer *victim = (CBasePlayer *)(CBaseEntity *)me->m_taskEntity;
+		if ( !victim || !victim->IsAlive() )
 		{
-			bot->PrintIfWatched( "The enemy I was chasing was killed - giving up.\n" );
-			bot->Idle();
+			me->PrintIfWatched( "The enemy I was chasing was killed - giving up.\n" );
+			me->Idle();
 			return;
 		}
 	}
-	bot->UpdateLookAround( false );
+
+	// look around
+	me->UpdateLookAround( false );
+
 	CCSBotManager *manager = TheCSBots();
-	CSGameState *game = bot->GetGameState();
+
+	//
+	// Scenario logic
+	//
 	if ( manager->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB )
 	{
-		if ( bot->m_task == CCSBot::TASK_FIND_TICKING_BOMB )
+		// if the bomb has been planted, find it
+		// NOTE: This task is used by both CT and T's to find the bomb
+		if ( me->m_task == CCSBot::FIND_TICKING_BOMB )
 		{
-			if ( game->GetBombState() != CSGameState::BOMB_PLANTED || game->GetPlantedBombsite() != -1 )
+			if ( me->GetGameState()->GetBombState() != CSGameState::PLANTED )
 			{
-				bot->Idle();
+				// the bomb is not planted - give up this task
+				me->Idle();
 				return;
 			}
-			for ( int i = 0; i < manager->GetZoneCount(); ++i )
+
+			if ( me->GetGameState()->GetPlantedBombsite() != CSGameState::UNKNOWN )
 			{
-				const Extent &extent = manager->GetZone( i )->m_extent;
-				const Vector &origin = bot->pev->origin;
-				if ( !game->IsBombsiteClear( i ) && origin.x >= extent.lo.x && origin.x <= extent.hi.x &&
-					origin.y >= extent.lo.y && origin.y <= extent.hi.y && origin.z >= extent.lo.z && origin.z <= extent.hi.z )
+				// we know where the bomb is planted, stop searching
+				me->Idle();
+				return;
+			}
+
+			// check off bombsites that we explore or happen to stumble into
+			for ( int z = 0; z < manager->GetZoneCount(); ++z )
+			{
+				// don't re-check zones
+				if ( me->GetGameState()->IsBombsiteClear( z ) )
+					continue;
+
+				if ( manager->GetZone( z )->m_extent.Contains( &me->pev->origin ) )
 				{
-					game->ClearBombsite( i );
-					if ( bot->m_iTeam == CT )
-						bot->GetChatter()->BombsiteClear( i );
-					bot->Idle();
+					// note this bombsite is clear
+					me->GetGameState()->ClearBombsite( z );
+
+					if ( me->m_iTeam == CT )
+					{
+						// tell teammates this bombsite is clear
+						me->GetChatter()->BombsiteClear( z );
+					}
+
+					// find another zone to check
+					me->Idle();
+
 					return;
 				}
 			}
 		}
-		else if ( bot->m_iTeam == CT )
+		else if ( me->m_iTeam == CT )
 		{
-			if ( game->GetBombState() == CSGameState::BOMB_PLANTED )
+			if ( me->GetGameState()->GetBombState() == CSGameState::PLANTED )
 			{
-				if ( bot->m_task != CCSBot::TASK_DEFUSE_BOMB )
+				if ( me->m_task != CCSBot::DEFUSE_BOMB )
 				{
-					bot->Idle();
+					// we need to find the bomb
+					me->Idle();
 					return;
 				}
-				if ( bot->CanSeePlantedBomb() && manager->GetBombDefuser() )
+
+				// if we are trying to defuse the bomb, and someone has started defusing, guard them instead
+				if ( me->CanSeePlantedBomb() && manager->GetBombDefuser() )
 				{
-					BotStatement *statement = new BotStatement( bot->GetChatter(), BOT_STATEMENT_SAY, 3 );
-					statement->AppendPhrase( TheBotPhrases->GetPhrase( "CoveringFriend" ) );
-					bot->GetChatter()->AddStatement( statement, false );
-					bot->Idle();
+					me->GetChatter()->Say( "CoveringFriend" );
+					me->Idle();
 					return;
 				}
 			}
 		}
-		else if ( bot->m_task == CCSBot::TASK_PLANT_BOMB && bot->GetFriendsRemaining() && !m_announcedPlanting )
+		else		// TERRORIST
 		{
-			if ( (bot->m_signals.GetState() & SIGNAL_BOMB) && bot->GetPathDistanceRemaining() < 50 )
+			if ( me->m_task == CCSBot::PLANT_BOMB )
 			{
-				bot->GetChatter()->PlantingTheBomb( bot->GetPlace() );
-				m_announcedPlanting = true;
-			}
-			if ( !m_announcedGoingToPlant && gpGlobals->time - bot->m_stateTimestamp > 2 )
-			{
-				bot->GetChatter()->GoingToPlantTheBomb( TheNavAreaGrid.GetPlace( &m_goal ) );
-				m_announcedGoingToPlant = true;
+				if ( me->GetFriendsRemaining() )
+				{
+					// if we are about to plant, radio for cover
+					if ( !m_askedForCover )
+					{
+						const float nearPlantSite = 50.0f;
+						if ( (me->m_signals.GetState() & SIGNAL_BOMB) && me->GetPathDistanceRemaining() < nearPlantSite )
+						{
+							// radio to the team
+							me->GetChatter()->PlantingTheBomb( me->GetPlace() );
+							m_askedForCover = true;
+						}
+
+						// after we have started to move to the bombsite, tell team we're going to plant, and where
+						// don't do this if we have already radioed that we are starting to plant
+						if ( !m_radioedPlan )
+						{
+							const float radioTime = 2.0f;
+							if ( gpGlobals->time - me->m_stateTimestamp > radioTime )
+							{
+								me->GetChatter()->GoingToPlantTheBomb( TheNavAreaGrid.GetPlace( &m_goalPosition ) );
+								m_radioedPlan = true;
+							}
+						}
+					}
+				}
 			}
 		}
 	}
 	else if ( manager->GetScenario() == CCSBotManager::SCENARIO_RESCUE_HOSTAGES )
 	{
-		if ( bot->m_task == CCSBot::TASK_COLLECT_HOSTAGES )
+		if ( me->m_task == CCSBot::COLLECT_HOSTAGES )
 		{
-			CHostage *hostage = (CHostage *)(CBaseEntity *)bot->m_avoidEntity;
+			//
+			// Since CT's have a radar, they can directly look at the actual hostage state
+			//
+
+			// check if someone else collected our hostage, or the hostage died or was rescued
+			CHostage *hostage = (CHostage *)(CBaseEntity *)me->m_goalEntity;
 			if ( !hostage || !hostage->IsValid() || hostage->IsFollowingSomeone() )
 			{
-				bot->Idle();
+				me->Idle();
 				return;
 			}
-			if ( (hostage->pev->origin - m_goal).LengthSquared() > 75 * 75 )
+
+			// if our hostage has moved, repath
+			const float repathToleranceSq = 75.0f * 75.0f;
+			float error = (hostage->pev->origin - m_goalPosition).LengthSquared();
+			if ( error > repathToleranceSq )
 			{
-				m_goal = hostage->pev->origin;
-				bot->ComputePath( TheNavAreaGrid.GetNavArea( &m_goal ), &m_goal, SAFEST_ROUTE );
+				m_goalPosition = hostage->pev->origin;
+				me->ComputePath( TheNavAreaGrid.GetNavArea( &m_goalPosition ), &m_goalPosition, SAFEST_ROUTE );
 			}
-			if ( !bot->m_ladder )
+
+			/// @todo Generalize ladder priorities over other tasks
+			if ( !me->m_pathLadder )
 			{
 				Vector head = hostage->pev->origin + Vector( 0, 0, 54 );
-				float rangeSquared = (head - bot->pev->origin).LengthSquared();
+				float rangeSquared = (head - me->pev->origin).LengthSquared();
+
+				// look at the hostage as we approach
 				if ( rangeSquared < 100 * 100 )
 				{
-					bot->SetLookAt( "Hostage", &head, PRIORITY_LOW, 0.5f, false, 5 );
-					switch ( RANDOM_LONG( 0, 3 ) )
+					me->SetLookAt( "Hostage", &head, PRIORITY_LOW, 0.5f, false, 5 );
+
+					// randomly move just a bit to avoid infinite use loops from bad hostage placement
+					NavRelativeDirType dir = (NavRelativeDirType)RANDOM_LONG( 0, 3 );
+					switch ( dir )
 					{
-					case 0: bot->MoveForward(); break;
-					case 1: bot->StrafeRight(); break;
-					case 2: bot->MoveBackward(); break;
-					case 3: bot->StrafeLeft(); break;
+						case LEFT:		me->StrafeLeft(); break;
+						case RIGHT:		me->StrafeRight(); break;
+						case FORWARD:	me->MoveForward(); break;
+						case BACKWARD:	me->MoveBackward(); break;
 					}
+
+					// check if we are close enough to the hostage to talk to him
 					if ( rangeSquared < 50 * 50 )
 					{
-						bot->UseEntity( bot->m_avoidEntity );
+						me->UseEntity( me->m_goalEntity );
 						return;
 					}
 				}
 			}
 		}
-		else if ( bot->m_task == CCSBot::TASK_RESCUE_HOSTAGES && !bot->m_hostageEscortCount )
+		else if ( me->m_task == CCSBot::RESCUE_HOSTAGES )
 		{
-			bot->Idle();
-			return;
-		}
-	}
-	if ( bot->UpdatePathMovement( true ) == 0 )
-		return;
-	if ( bot->m_task == CCSBot::TASK_DEFUSE_BOMB )
-	{
-		CBasePlayerWeapon *weapon = (CBasePlayerWeapon *)bot->m_pActiveItem;
-		if ( weapon && (weapon->m_fInReload || weapon->m_fInSpecialReload) )
-			return;
-		const Vector *position = game->GetBombPosition();
-		if ( position )
-		{
-			Vector feet = bot->pev->origin;
-			feet.z -= bot->IsCrouching() ? 18.0f : 36.0f;
-			if ( (*position - feet).LengthSquared() < 100 * 100 )
+			// periodically check if we lost all our hostages
+			if ( !me->m_hostageEscortCount )
 			{
-				bot->DefuseBomb();
+				// lost our hostages - go get 'em
+				me->Idle();
 				return;
 			}
 		}
 	}
-	else if ( bot->m_task == CCSBot::TASK_CHASE_ENEMY )
+
+	if ( me->UpdatePathMovement() != CCSBot::PROGRESSING )
 	{
-		CBasePlayer *enemy = (CBasePlayer *)(CBaseEntity *)bot->m_taskEntity;
-		if ( enemy && enemy->IsAlive() )
+		// reached destination
+		if ( me->m_task == CCSBot::DEFUSE_BOMB )
 		{
-			BotStatement *statement = new BotStatement( bot->GetChatter(), BOT_STATEMENT_SAY, 3 );
-			statement->AppendPhrase( TheBotPhrases->GetPhrase( "LostEnemy" ) );
-			bot->GetChatter()->AddStatement( statement, false );
+			// if we are near the bomb, defuse it (if we are reloading, don't try to defuse until we finish)
+			CBasePlayerWeapon *weapon = (CBasePlayerWeapon *)me->m_pActiveItem;
+			if ( weapon && (weapon->m_fInReload || weapon->m_fInSpecialReload) )
+				return;
+
+			const Vector *bombPos = me->GetGameState()->GetBombPosition();
+			if ( bombPos )
+			{
+				Vector feet = me->pev->origin;
+				feet.z -= me->IsCrouching() ? 18.0f : 36.0f;
+
+				const float defuseRange = 100.0f;		// 50
+				if ( (*bombPos - feet).IsLengthLessThan( defuseRange ) )
+				{
+					me->DefuseBomb();
+					return;
+				}
+			}
 		}
-	}
-	else if ( bot->m_task == CCSBot::TASK_PLANT_BOMB && (bot->m_signals.GetState() & SIGNAL_BOMB) && bot->m_bHasC4 )
-	{
-		bot->PlantBomb();
+		else if ( me->m_task == CCSBot::MOVE_TO_LAST_KNOWN_ENEMY_POSITION )
+		{
+			CBasePlayer *victim = (CBasePlayer *)(CBaseEntity *)me->m_taskEntity;
+			if ( victim && victim->IsAlive() )
+			{
+				// if we got here and haven't re-acquired the enemy, we lost him
+				me->GetChatter()->Say( "LostEnemy" );
+			}
+		}
+		else if ( me->m_task == CCSBot::PLANT_BOMB )
+		{
+			// if we are at bombsite with the bomb, plant it
+			if ( (me->m_signals.GetState() & SIGNAL_BOMB) && me->m_bHasC4 )
+			{
+				me->PlantBomb();
+				return;
+			}
+		}
+
+		// default behavior when destination is reached
+		me->Idle();
 		return;
 	}
-	bot->Idle();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void MoveToState::OnExit( CCSBot *me )
+{
+	// reset to run in case we were walking near our goal position
+	me->Run();
+	me->SetDisposition( CCSBot::ENGAGE_AND_INVESTIGATE );
 }
 
 const char *MoveToState::GetName() const

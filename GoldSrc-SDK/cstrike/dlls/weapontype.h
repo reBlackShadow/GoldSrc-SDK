@@ -1,6 +1,19 @@
+/*** 
+*
+*	Copyright (c) 1996-2001, Valve LLC. All rights reserved.
+*	
+*	This product contains software technology licensed from Id 
+*	Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc. 
+*	All Rights Reserved.
+*
+*   Use, distribution, and modification of this source code and/or resulting
+*   object code is restricted to non-commercial enhancements to products from
+*   Valve LLC.  All other use, distribution, or modification is prohibited
+*   without written permission from Valve LLC.
+*
+****/
 #ifndef WEAPONTYPE_H
 #define WEAPONTYPE_H
-
 enum WeaponIdType
 {
 	WEAPON_NONE = 0,
@@ -91,19 +104,32 @@ enum ItemCostType
 	DEFUSEKIT_PRICE = 200
 };
 
-enum AmmoType
+enum ClipSizeType
 {
-	AMMO_BUCKSHOT = 0,
-	AMMO_9MM,
-	AMMO_556NATO,
-	AMMO_556NATOBOX,
-	AMMO_762NATO,
-	AMMO_45ACP,
-	AMMO_50AE,
-	AMMO_338MAGNUM,
-	AMMO_57MM,
-	AMMO_357SIG,
-	AMMO_MAX_TYPES
+	P228_MAX_CLIP = 13,
+	GLOCK18_MAX_CLIP = 20,
+	SCOUT_MAX_CLIP = 10,
+	XM1014_MAX_CLIP = 7,
+	MAC10_MAX_CLIP = 30,
+	AUG_MAX_CLIP = 30,
+	ELITE_MAX_CLIP = 30,
+	FIVESEVEN_MAX_CLIP = 20,
+	UMP45_MAX_CLIP = 25,
+	SG550_MAX_CLIP = 30,
+	GALIL_MAX_CLIP = 35,
+	FAMAS_MAX_CLIP = 25,
+	USP_MAX_CLIP = 12,
+	AWP_MAX_CLIP = 10,
+	MP5N_MAX_CLIP = 30,
+	M249_MAX_CLIP = 100,
+	M3_MAX_CLIP = 8,
+	M4A1_MAX_CLIP = 30,
+	TMP_MAX_CLIP = 30,
+	G3SG1_MAX_CLIP = 20,
+	DEAGLE_MAX_CLIP = 7,
+	SG552_MAX_CLIP = 30,
+	AK47_MAX_CLIP = 30,
+	P90_MAX_CLIP = 50
 };
 
 enum MaxAmmoType
@@ -120,6 +146,21 @@ enum MaxAmmoType
 	MAX_AMMO_357SIG = 52
 };
 
+enum AmmoType
+{
+	AMMO_BUCKSHOT = 0,
+	AMMO_9MM,
+	AMMO_556NATO,
+	AMMO_556NATOBOX,
+	AMMO_762NATO,
+	AMMO_45ACP,
+	AMMO_50AE,
+	AMMO_338MAGNUM,
+	AMMO_57MM,
+	AMMO_357SIG,
+	AMMO_MAX_TYPES
+};
+
 struct WeaponInfoStruct
 {
 	int			id;
@@ -129,16 +170,7 @@ struct WeaponInfoStruct
 	int			gunClipSize;
 	int			maxRounds;
 	int			ammoType;
-	const char*	entityName;
-};
-
-struct WeaponStruct
-{
-	int	m_type;
-	int	m_price;
-	int	m_side;
-	int	m_slot;
-	int	m_ammoPrice;
+	const char	*entityName;
 };
 
 enum WeaponClassType
@@ -177,39 +209,20 @@ enum AutoBuyClassType
 struct AutoBuyInfoStruct
 {
 	AutoBuyClassType	m_class;
-	char*			m_command;
-	char*			m_classname;
+	char			*m_command;
+	char			*m_classname;
 };
 
 extern AutoBuyInfoStruct g_autoBuyInfo[];
 
-struct WeaponAliasInfo
-{
-	const char*		alias;
-	WeaponIdType	id;
-};
-
-struct WeaponBuyAliasInfo
-{
-	const char*		alias;
-	WeaponIdType	id;
-	const char*		failName;
-};
-
-struct WeaponClassAliasInfo
-{
-	const char*		alias;
-	WeaponClassType	id;
-};
-
-WeaponIdType		AliasToWeaponID( const char* alias );
-const char*			BuyAliasToWeaponID( const char* alias, WeaponIdType* id );
-const char*			WeaponIDToAlias( int id );
-WeaponClassType	AliasToWeaponClass( const char* alias );
+WeaponIdType		AliasToWeaponID( const char *alias );
+const char			*BuyAliasToWeaponID( const char *alias, WeaponIdType &id );
+const char			*WeaponIDToAlias( int id );
+WeaponClassType	AliasToWeaponClass( const char *alias );
 WeaponClassType	WeaponIDToWeaponClass( int id );
 bool				IsPrimaryWeapon( int id );
 bool				IsSecondaryWeapon( int id );
-const WeaponInfoStruct*	GetWeaponInfo( int weaponID );
+const WeaponInfoStruct	*GetWeaponInfo( int weaponID );
 bool				CanBuyWeaponByMaptype( int playerTeam, WeaponIdType weaponID, bool useAssasinationRestrictions );
 
 #endif

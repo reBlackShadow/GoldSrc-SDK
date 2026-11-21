@@ -22,6 +22,8 @@
 #include <stdio.h>
 
 const wchar_t* NumAsWString( int value );
+int GetAlternateProportionalValueFromScaled( int scaledValue );
+void RepositionControl( vgui2::Panel *pPanel );
 
 CBuyMenu::CBuyMenu( vgui2::Panel* parent ) : vgui2::WizardPanel( parent, "BuyMenu" )
 {

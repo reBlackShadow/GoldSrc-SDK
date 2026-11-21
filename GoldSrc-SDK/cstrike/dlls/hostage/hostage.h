@@ -6,37 +6,10 @@
 #include "cbase.h"
 #include "basemonster.h"
 #include "GameEvent.h"
+#include "hostage_improv.h"
 
-class CHostageImprov;
 class CLocalNav;
 class CBasePlayer;
-
-enum HostageChatterType
-{
-	HOSTAGE_CHATTER_START_FOLLOW,
-	HOSTAGE_CHATTER_STOP_FOLLOW,
-	HOSTAGE_CHATTER_INTIMIDATED,
-	HOSTAGE_CHATTER_PAIN,
-	HOSTAGE_CHATTER_SCARED_OF_GUNFIRE,
-	HOSTAGE_CHATTER_SCARED_OF_MURDER,
-	HOSTAGE_CHATTER_LOOK_OUT,
-	HOSTAGE_CHATTER_PLEASE_RESCUE_ME,
-	HOSTAGE_CHATTER_SEE_RESCUE_ZONE,
-	HOSTAGE_CHATTER_IMPATIENT_FOR_RESCUE,
-	HOSTAGE_CHATTER_CTS_WIN,
-	HOSTAGE_CHATTER_TERRORISTS_WIN,
-	HOSTAGE_CHATTER_RESCUED,
-	HOSTAGE_CHATTER_WARN_NEARBY,
-	HOSTAGE_CHATTER_WARN_SPOTTED,
-	HOSTAGE_CHATTER_CALL_TO_RESCUER,
-	HOSTAGE_CHATTER_RETREAT,
-	HOSTAGE_CHATTER_COUGH,
-	HOSTAGE_CHATTER_BLINDED,
-	HOSTAGE_CHATTER_SAW_HE_GRENADE,
-	HOSTAGE_CHATTER_DEATH_CRY,
-
-	NUM_HOSTAGE_CHATTER_TYPES
-};
 
 enum state
 {
@@ -56,34 +29,71 @@ public:
 	void EXPORT IdleThink();
 	void Remove();
 	void RePosition();
-	void SetActivity( int activity );
+	void SetActivity( int act );
 	int ObjectCaps() override;
-	void Use( CBaseEntity *activator, CBaseEntity *caller, USE_TYPE useType, float value ) override;
-	int TakeDamage( entvars_t *inflictor, entvars_t *attacker, float damage, int damageType ) override;
-	void Touch( CBaseEntity *other ) override;
-	int Classify() override;
+	void Use( CBaseEntity *pActivator, CBaseEntity *pCaller, USE_TYPE useType, float value ) override;
+	int TakeDamage( entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType ) override;
+	void Touch( CBaseEntity *pOther ) override;
+	int Classify() override { return CLASS_HUMAN_PASSIVE; }
 	int GetActivity() { return m_Activity; }
-	int BloodColor() override;
-	float GetModifiedDamage( float damage, int hitGroup );
+	int BloodColor() override { return BLOOD_COLOR_RED; }
+	float GetModifiedDamage( float flDamage, int nHitGroup );
 	void SetFlinchActivity();
 	void SetDeathActivity();
 	void PlayPainSound();
 	void PlayFollowRescueSound();
-	void AnnounceDeath( CBasePlayer *player );
-	void ApplyHostagePenalty( CBasePlayer *player );
-	void GiveCTTouchBonus( CBasePlayer *player );
+	void AnnounceDeath( CBasePlayer *pAttacker );
+	void ApplyHostagePenalty( CBasePlayer *pAttacker );
+	void GiveCTTouchBonus( CBasePlayer *pPlayer );
 	void SendHostagePositionMsg();
 	void SendHostageEventMsg();
 	void DoFollow();
 	BOOL IsOnLadder();
-	void PointAt( const Vector &position );
-	void MoveToward( const Vector &position );
+	void PointAt( const Vector &vecLoc );
+	void MoveToward( const Vector &vecLoc );
 	void NavReady();
 	void Wiggle();
 	void PreThink();
-	bool IsFollowingSomeone();
-	CBaseEntity *GetLeader();
-	bool IsFollowing( const CBaseEntity *entity );
+	bool IsFollowingSomeone( void )
+	{
+		if ( !IsValid() )
+			return false;
+		if ( m_improv )
+			return m_improv->IsFollowing();
+
+		if ( m_hTargetEnt != NULL && m_State == FOLLOW )
+			return true;
+
+		return false;
+	}
+	CBaseEntity *GetLeader( void )
+	{
+		if ( !IsValid() )
+			return NULL;
+		if ( m_improv )
+		{
+			return m_improv->GetFollowLeader();
+		}
+		else
+		{
+			if ( IsFollowingSomeone() )
+				return m_hTargetEnt;
+		}
+
+		return NULL;
+	}
+	bool IsFollowing( const CBaseEntity *entity )
+	{
+		if ( !IsValid() )
+			return false;
+		if ( m_improv )
+			return m_improv->IsFollowing( entity );
+
+		if ( entity == m_hTargetEnt && m_State == FOLLOW )
+			return true;
+
+		return false;
+	}
 	bool IsValid() { return pev->takedamage == DAMAGE_YES; }
 	bool IsDead() { return pev->deadflag == DEAD_DEAD; }
 	bool IsAtHome() const { return (pev->origin - m_vStart).LengthSquared() < 400; }
@@ -154,7 +164,7 @@ private:
 		bool needsShuffle;
 	};
 	char *GetSound( HostageChatterType type, float *duration );
-	void Shuffle( ChatterSet *set );
+	void Shuffle( ChatterSet *chatter );
 	ChatterSet m_chatter[NUM_HOSTAGE_CHATTER_TYPES];
 };
 
@@ -188,6 +198,21 @@ public:
 		if ( range )
 			*range = closestRange;
 		return closest;
+	}
+
+	template< typename Functor >
+	bool ForEachHostage( Functor &func ) const
+	{
+		for ( int i = 0; i < m_hostageCount; ++i )
+		{
+			if ( m_hostage[i]->pev->deadflag == DEAD_DEAD )
+				continue;
+
+			if ( func( m_hostage[i] ) == false )
+				return false;
+		}
+
+		return true;
 	}
 
 private:

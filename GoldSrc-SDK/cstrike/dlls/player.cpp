@@ -40,6 +40,7 @@
 #include "bot/cs_bot_chatter.h"
 #include "nav_area.h"
 #include "bot/cs_bot_manager.h"
+#include "bot/cs_bot.h"
 #include "skill.h"
 #include "hostage/hostage.h"
 #include "trains.h"
@@ -59,7 +60,6 @@
 #define FLASH_DRAIN_TIME	1.2 //100 units/3 minutes
 #define FLASH_CHARGE_TIME	0.2 // 100 units/20 seconds  (seconds per unit)
 
-typedef CareerTaskList::iterator CareerTaskListIt;
 extern bool UseBotArgs;
 extern bool g_skipCareerInitialSpawn;
 extern const char* BotArgs[4];
@@ -917,6 +917,15 @@ void CBasePlayer::MenuPrint( CBasePlayer* player, const char* message )
 	MESSAGE_END();
 }
 
+struct WeaponStruct
+{
+	int m_type;
+	int m_price;
+	int m_side;
+	int m_slot;
+	int m_ammoPrice;
+};
+
 WeaponStruct g_weaponStruct[32] =
 {
 	{ WEAPON_NONE, 0, 0, 0, 0 },
@@ -976,7 +985,7 @@ bool CBasePlayer::CanAffordPrimary()
 
 bool CBasePlayer::CanAffordPrimaryAmmo()
 {
-	CBasePlayerItem *primary = m_rgpPlayerItems[1];
+	CBasePlayerItem *primary = m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
 	if (primary == NULL)
 		return false;
 
@@ -990,7 +999,7 @@ bool CBasePlayer::CanAffordPrimaryAmmo()
 
 bool CBasePlayer::CanAffordSecondaryAmmo()
 {
-	CBasePlayerItem *secondary = m_rgpPlayerItems[2];
+	CBasePlayerItem *secondary = m_rgpPlayerItems[PISTOL_SLOT];
 	if (secondary == NULL)
 		return false;
 
@@ -1021,14 +1030,14 @@ bool CBasePlayer::CanAffordGrenade()
 
 bool CBasePlayer::NeedsPrimaryAmmo()
 {
-	CBasePlayerWeapon *primary = (CBasePlayerWeapon *)m_rgpPlayerItems[1];
+	CBasePlayerWeapon *primary = (CBasePlayerWeapon *)m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
 	return primary != NULL && primary->m_iId != WEAPON_SHIELDGUN &&
 		m_rgAmmo[primary->m_iPrimaryAmmoType] < CBasePlayerItem::ItemInfoArray[primary->m_iId].iMaxAmmo1;
 }
 
 bool CBasePlayer::NeedsSecondaryAmmo()
 {
-	CBasePlayerWeapon *secondary = (CBasePlayerWeapon *)m_rgpPlayerItems[2];
+	CBasePlayerWeapon *secondary = (CBasePlayerWeapon *)m_rgpPlayerItems[PISTOL_SLOT];
 	return secondary != NULL &&
 		m_rgAmmo[secondary->m_iPrimaryAmmoType] < CBasePlayerItem::ItemInfoArray[secondary->m_iId].iMaxAmmo1;
 }
@@ -1237,7 +1246,7 @@ void CBasePlayer::PostAutoBuyCommandProcessing(const AutoBuyInfoStruct *commandI
 {
 	if (commandInfo == NULL)
 		return;
-	CBasePlayerItem *primary = m_rgpPlayerItems[1];
+	CBasePlayerItem *primary = m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
 	if (primary != NULL)
 	{
 		if (stricmp(STRING(primary->pev->classname), commandInfo->m_classname) == 0)
@@ -1251,7 +1260,7 @@ void CBasePlayer::PostAutoBuyCommandProcessing(const AutoBuyInfoStruct *commandI
 		boughtPrimary = true;
 		return;
 	}
-	CBasePlayerItem *secondary = m_rgpPlayerItems[2];
+	CBasePlayerItem *secondary = m_rgpPlayerItems[PISTOL_SLOT];
 	if (secondary != NULL && stricmp(STRING(secondary->pev->classname), commandInfo->m_classname) == 0)
 		boughtSecondary = true;
 }
@@ -1295,8 +1304,8 @@ void CBasePlayer::BuildRebuyStruct()
 {
 	if (m_bIsInRebuy)
 		return;
-	CBasePlayerWeapon *primary = (CBasePlayerWeapon *)m_rgpPlayerItems[1];
-	CBasePlayerWeapon *secondary = (CBasePlayerWeapon *)m_rgpPlayerItems[2];
+	CBasePlayerWeapon *primary = (CBasePlayerWeapon *)m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
+	CBasePlayerWeapon *secondary = (CBasePlayerWeapon *)m_rgpPlayerItems[PISTOL_SLOT];
 	if (primary != NULL)
 	{
 		m_rebuyStruct.m_primaryWeapon = primary->m_iId;
@@ -1330,7 +1339,7 @@ void CBasePlayer::BuildRebuyStruct()
 
 void CBasePlayer::RebuyPrimaryWeapon()
 {
-	if (m_rgpPlayerItems[1] == NULL && m_rebuyStruct.m_primaryWeapon != WEAPON_NONE)
+	if (m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] == NULL && m_rebuyStruct.m_primaryWeapon != WEAPON_NONE)
 	{
 		const char *alias = WeaponIDToAlias(m_rebuyStruct.m_primaryWeapon);
 		if (alias != NULL)
@@ -1340,7 +1349,7 @@ void CBasePlayer::RebuyPrimaryWeapon()
 
 void CBasePlayer::RebuyPrimaryAmmo()
 {
-	CBasePlayerWeapon *primary = (CBasePlayerWeapon *)m_rgpPlayerItems[1];
+	CBasePlayerWeapon *primary = (CBasePlayerWeapon *)m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
 	if (primary != NULL && m_rebuyStruct.m_primaryAmmo > m_rgAmmo[primary->m_iPrimaryAmmoType])
 		ClientCommand("primammo", NULL, NULL, NULL);
 }
@@ -1357,7 +1366,7 @@ void CBasePlayer::RebuySecondaryWeapon()
 
 void CBasePlayer::RebuySecondaryAmmo()
 {
-	CBasePlayerWeapon *secondary = (CBasePlayerWeapon *)m_rgpPlayerItems[2];
+	CBasePlayerWeapon *secondary = (CBasePlayerWeapon *)m_rgpPlayerItems[PISTOL_SLOT];
 	if (secondary != NULL && m_rebuyStruct.m_secondaryAmmo > m_rgAmmo[secondary->m_iPrimaryAmmoType])
 		ClientCommand("secammo", NULL, NULL, NULL);
 }
@@ -1478,7 +1487,7 @@ const char *CBasePlayer::PickPrimaryCareerTaskWeapon()
 {
 	if (TheCareerTasks == NULL)
 		return NULL;
-	CBasePlayerWeapon *primary = (CBasePlayerWeapon *)m_rgpPlayerItems[1];
+	CBasePlayerWeapon *primary = (CBasePlayerWeapon *)m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
 	std::vector<CCareerTask *> taskVector;
 	CareerTaskList *tasks = TheCareerTasks->GetTasks();
 	for (CareerTaskListIt it = tasks->begin(); it != tasks->end(); ++it)
@@ -1522,7 +1531,7 @@ const char *CBasePlayer::PickSecondaryCareerTaskWeapon()
 {
 	if (TheCareerTasks == NULL)
 		return NULL;
-	CBasePlayerWeapon *secondary = (CBasePlayerWeapon *)m_rgpPlayerItems[2];
+	CBasePlayerWeapon *secondary = (CBasePlayerWeapon *)m_rgpPlayerItems[PISTOL_SLOT];
 	std::vector<CCareerTask *> taskVector;
 	CareerTaskList *tasks = TheCareerTasks->GetTasks();
 	for (CareerTaskListIt it = tasks->begin(); it != tasks->end(); ++it)
@@ -2109,7 +2118,7 @@ int CBasePlayer::AddPlayerItem( CBasePlayerItem* item )
 	if ( item->AddToPlayer( this ) )
 	{
 		g_pGameRules->PlayerGotWeapon( this, item );
-		if ( item->iItemSlot() == 1 )
+		if ( item->iItemSlot() == PRIMARY_WEAPON_SLOT )
 			m_bHasPrimary = true;
 		item->CheckRespawn();
 		item->m_pNext = m_rgpPlayerItems[item->iItemSlot()];
@@ -2224,12 +2233,12 @@ void CBasePlayer::SelectLastItem()
 		return;
 	if ( m_pLastItem == NULL || m_pLastItem == m_pActiveItem )
 	{
-		if ( m_rgpPlayerItems[1] != NULL && m_rgpPlayerItems[1] != m_pActiveItem )
-			m_pLastItem = m_rgpPlayerItems[1];
-		else if ( m_rgpPlayerItems[2] != NULL && m_rgpPlayerItems[2] != m_pActiveItem )
-			m_pLastItem = m_rgpPlayerItems[2];
-		else if ( m_rgpPlayerItems[3] != NULL && m_rgpPlayerItems[3] != m_pActiveItem )
-			m_pLastItem = m_rgpPlayerItems[3];
+		if ( m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] != NULL && m_rgpPlayerItems[PRIMARY_WEAPON_SLOT] != m_pActiveItem )
+			m_pLastItem = m_rgpPlayerItems[PRIMARY_WEAPON_SLOT];
+		else if ( m_rgpPlayerItems[PISTOL_SLOT] != NULL && m_rgpPlayerItems[PISTOL_SLOT] != m_pActiveItem )
+			m_pLastItem = m_rgpPlayerItems[PISTOL_SLOT];
+		else if ( m_rgpPlayerItems[KNIFE_SLOT] != NULL && m_rgpPlayerItems[KNIFE_SLOT] != m_pActiveItem )
+			m_pLastItem = m_rgpPlayerItems[KNIFE_SLOT];
 	}
 	if ( m_pLastItem == NULL || m_pLastItem == m_pActiveItem )
 		return;
@@ -2360,7 +2369,7 @@ void CBasePlayer::SyncRoundTimer()
 	if ( g_pGameRules->IsMultiplayer() )
 	{
 		CHalfLifeMultiplay* rules = (CHalfLifeMultiplay*)g_pGameRules;
-		timeRemaining = rules->m_iRoundTimeSecs - gpGlobals->time + rules->m_fRoundCount;
+		timeRemaining = rules->TimeRemaining();
 		remaining = (int)timeRemaining;
 		if ( remaining < 0 )
 			remaining = 0;
@@ -2443,7 +2452,7 @@ void CWShield::Touch( CBaseEntity* other )
 	CBasePlayer* player = (CBasePlayer*)other;
 	if ( player->HasShield() )
 		return;
-	if ( player->m_rgpPlayerItems[2] != NULL && player->m_rgpPlayerItems[2]->m_iId == WEAPON_ELITE )
+	if ( player->m_rgpPlayerItems[PISTOL_SLOT] != NULL && player->m_rgpPlayerItems[PISTOL_SLOT]->m_iId == WEAPON_ELITE )
 		return;
 	if ( player->m_pActiveItem != NULL && !player->m_pActiveItem->CanHolster() )
 		return;
@@ -2660,7 +2669,7 @@ void CBasePlayer::PackDeadPlayerItems()
 						weight = info.iWeight;
 					}
 				}
-				else if ( item->iItemSlot() == 4 && UTIL_IsGame( "czero" ) )
+				else if ( item->iItemSlot() == GRENADE_SLOT && UTIL_IsGame( "czero" ) )
 					packPlayerItem( this, item, true );
 			}
 		}
@@ -2843,7 +2852,7 @@ void CBasePlayer::RoundRespawn()
 		pev->button = 0;
 		pev->nextthink = -1;
 	}
-	if ( m_pActiveItem != NULL && m_pActiveItem->iItemSlot() == 4 )
+	if ( m_pActiveItem != NULL && m_pActiveItem->iItemSlot() == GRENADE_SLOT )
 		SwitchWeapon( m_pActiveItem );
 	m_lastLocation[0] = '\0';
 }
@@ -2951,7 +2960,7 @@ void CBasePlayer::DropPlayerItem( const char* name )
 	pev->weapons &= ~( 1 << item->m_iId );
 	g_pGameRules->GetNextBestWeapon( this, item );
 	UTIL_MakeVectors( pev->angles );
-	if ( item->iItemSlot() == 1 )
+	if ( item->iItemSlot() == PRIMARY_WEAPON_SLOT )
 		m_bHasPrimary = false;
 	bool bomb = FStrEq( STRING( item->pev->classname ), "weapon_c4" );
 	if ( bomb )
@@ -5704,10 +5713,7 @@ void CBasePlayer::Spawn()
 	m_flGaitMovement = 0;
 	m_progressStart = 0;
 	m_progressEnd = 0;
-	if ( pev->classname )
-		RemoveEntityHashValue( pev, STRING( pev->classname ), CLASSNAME );
-	pev->classname = MAKE_STRING( "player" );
-	AddEntityHashValue( pev, STRING( pev->classname ), CLASSNAME );
+	MAKE_STRING_CLASS( "player", pev );
 	pev->health = 100;
 	if ( !m_bNotKilled )
 	{
@@ -6055,6 +6061,7 @@ void CBasePlayer::PreThink()
 	WaterMove();
 	if ( pev->flags & FL_ONGROUND )
 	{
+		// GOOSEMAN : Slow down the player based on the velocity modifier
 		if ( m_flVelocityModifier < 1 )
 		{
 			m_flVelocityModifier = (float)(m_flVelocityModifier + 0.01);
@@ -6105,6 +6112,7 @@ void CBasePlayer::PreThink()
 		PlayerDeathThink();
 		return;
 	}
+	//GOOSEMAN : new code to determine if a player is on a train or not
 	CBaseEntity* ground = CBaseEntity::Instance( pev->groundentity );
 	pev->iuser4 = ground && ground->Classify() == CLASS_VEHICLE;
 	if ( m_afPhysicsFlags & PFLAG_ONTRAIN )
@@ -6247,10 +6255,7 @@ void CBasePlayer::JoiningThink()
 			else
 			{
 				pev->deadflag = DEAD_RESPAWNABLE;
-				if ( pev->classname )
-					RemoveEntityHashValue( pev, STRING( pev->classname ), CLASSNAME );
-				pev->classname = MAKE_STRING( "player" );
-				AddEntityHashValue( pev, STRING( pev->classname ), CLASSNAME );
+				MAKE_STRING_CLASS( "player", pev );
 				pev->flags &= FL_PROXY | FL_FAKECLIENT;
 				pev->flags |= FL_SPECTATOR | FL_CLIENT;
 				edict_t* spawn = rules->GetPlayerSpawnSpot( this );

@@ -1,580 +1,786 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose:
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #pragma warning( push )
 #pragma warning( disable: 4100 )
 #include "cs_bot.h"
-#pragma warning( pop )
 #include "cs_bot_manager.h"
 #include "hostage.h"
+#pragma warning( pop )
 
-void IdleState::OnEnter( CCSBot *bot )
+// range for snipers to select a hiding spot
+const float sniperHideRange = 2000.0f;
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * The Idle state.
+ * We never stay in the Idle state - it is a "home base" for the state machine that
+ * does various checks to determine what we should do next.
+ */
+void IdleState::OnEnter( CCSBot *me )
 {
-	bot->m_pathLength = 0;
-	bot->m_ladder = NULL;
-	bot->SetEnemy( NULL );
-	if ( bot->IsUsingKnife() && bot->IsWellPastSafe() && !bot->IsHurrying() )
-		bot->Walk();
-	bot->SetTask( CCSBot::TASK_SEEK_AND_DESTROY );
-	bot->SetTaskEntity( NULL );
-	bot->SetDisposition( CCSBot::ENGAGE_AND_INVESTIGATE );
+	me->DestroyPath();
+	me->SetEnemy( NULL );
+
+	// lurking death
+	if ( me->IsUsingKnife() && me->IsWellPastSafe() && !me->IsHurrying() )
+		me->Walk();
+
+	//
+	// Since Idle assigns tasks, we assume that coming back to Idle means our task is complete
+	//
+	me->SetTask( CCSBot::SEEK_AND_DESTROY );
+	me->SetDisposition( CCSBot::ENGAGE_AND_INVESTIGATE );
 }
 
-void IdleState::OnUpdate( CCSBot *bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Determine what we should do next
+ */
+void IdleState::OnUpdate( CCSBot *me )
 {
-	if ( !bot->m_lastKnownArea && !bot->StayOnNavMesh() )
+	// all other states assume GetLastKnownArea() is valid, ensure that it is
+	if ( me->GetLastKnownArea() == NULL && me->StayOnNavMesh() == false )
 		return;
-	if ( cv_bot_stop.value > 0 )
+
+	// zombies never leave the Idle state
+	if ( cv_bot_zombie.value > 0.0f )
 	{
-		bot->ResetStuckMonitor();
+		me->ResetStuckMonitor();
 		return;
 	}
+
 	CCSBotManager *manager = TheCSBots();
-	CSGameState *game = bot->GetGameState();
-	if ( bot->IsSafe() && !bot->EquipGrenade( false ) && bot->GetProfile()->GetSkill() > 0.33f )
-		bot->EquipKnife();
-	if ( game->IsRoundOver() )
+
+	// if we are in the early "safe" time, grab a knife or grenade
+	if ( me->IsSafe() )
 	{
-		if ( bot->m_hostageEscortCount )
+		// if we have a grenade, use it
+		if ( !me->EquipGrenade( false ) )
 		{
-			const CCSBotManager::Zone *closest = NULL;
-			PathCost cost( bot, FASTEST_ROUTE );
-			double closestDistance = 100000000;
-			if ( bot->m_lastKnownArea )
+			if ( me->GetProfile()->GetSkill() > 0.33f )
 			{
-				for ( int i = 0; i < manager->GetZoneCount(); ++i )
+				me->EquipKnife();
+			}
+		}
+	}
+
+	// if round is over, hunt
+	if ( me->GetGameState()->IsRoundOver() )
+	{
+		// if we are escorting hostages, try to get to the rescue zone
+		if ( me->GetHostageEscortCount() )
+		{
+			const CCSBotManager::Zone *zone = manager->GetClosestZone( me->GetLastKnownArea(), PathCost( me, FASTEST_ROUTE ) );
+
+			me->SetTask( CCSBot::RESCUE_HOSTAGES );
+			me->Run();
+			me->SetDisposition( CCSBot::SELF_DEFENSE );
+			me->MoveTo( manager->GetRandomPositionInZone( zone ), FASTEST_ROUTE );
+			me->PrintIfWatched( "Trying to rescue hostages at the end of the round\n" );
+			return;
+		}
+
+		me->Hunt();
+		return;
+	}
+
+	const float defenseSniperCampChance = 75.0f;
+	const float offenseSniperCampChance = 10.0f;
+
+	// if we were following someone, continue following them
+	if ( me->m_isFollowing )
+	{
+		me->ContinueFollowing();
+		return;
+	}
+
+	//
+	// Scenario logic
+	//
+	switch ( manager->GetScenario() )
+	{
+		//======================================================================================================
+		case CCSBotManager::SCENARIO_DEFUSE_BOMB:
+		{
+			// if this is a bomb game and we have the bomb, go plant it
+			if ( me->m_iTeam == TERRORIST )
+			{
+				if ( me->GetGameState()->GetBombState() == CSGameState::PLANTED )
 				{
-					const CCSBotManager::Zone *zone = manager->GetZone( i );
-					if ( zone->m_areaCount )
+					if ( me->GetGameState()->GetPlantedBombsite() != CSGameState::UNKNOWN )
 					{
-						float distance = NavAreaTravelDistance( bot->m_lastKnownArea, zone->m_area[0], cost );
-						if ( distance < closestDistance )
+						// T's always know where the bomb is - go defend it
+						const CCSBotManager::Zone *zone = manager->GetZone( me->GetGameState()->GetPlantedBombsite() );
+						if ( zone )
 						{
-							closestDistance = distance;
-							closest = zone;
+							me->SetTask( CCSBot::GUARD_TICKING_BOMB );
+
+							Place place = TheNavAreaGrid.GetPlace( &zone->m_center );
+							if ( place != UNDEFINED_PLACE )
+							{
+								// pick a random hiding spot in this place
+								const Vector *spot = FindRandomHidingSpot( me, place, me->IsSniper() );
+								if ( spot )
+								{
+									me->Hide( spot, -1, false );
+									return;
+								}
+							}
+
+							// hide nearby
+							me->Hide( TheNavAreaGrid.GetNearestNavArea( &zone->m_center ), -1, 750, false );
+							return;
+						}
+					}
+					else
+					{
+						// ask our teammates where the bomb is
+						me->GetChatter()->RequestBombLocation();
+
+						// we dont know where the bomb is - we must search the bombsites
+						int zoneIndex = me->GetGameState()->GetNextBombsiteToSearch();
+
+						// move to bombsite - if we reach it, we'll update its cleared status, causing us to select another
+						const Vector *pos = manager->GetRandomPositionInZone( manager->GetZone( zoneIndex ) );
+						if ( pos )
+						{
+							me->SetTask( CCSBot::FIND_TICKING_BOMB );
+							me->MoveTo( pos, SAFEST_ROUTE );
+							return;
+						}
+					}
+				}
+				else if ( me->m_bHasC4 )
+				{
+					// if we're at a bomb site, plant the bomb
+					if ( me->m_signals.GetState() & SIGNAL_BOMB )
+					{
+						// plant it
+						me->SetTask( CCSBot::PLANT_BOMB );
+						me->PlantBomb();
+
+						// radio to the team
+						me->GetChatter()->PlantingTheBomb( me->GetPlace() );
+
+						return;
+					}
+					else if ( gpGlobals->time >= manager->m_earliestBombPlantTimestamp )
+					{
+						// move to the closest bomb site
+						const CCSBotManager::Zone *zone = manager->GetClosestZone( me->GetLastKnownArea(), PathCost( me ) );
+
+						if ( zone )
+						{
+							// pick a random spot within the bomb zone
+							const Vector *pos = manager->GetRandomPositionInZone( zone );
+							if ( pos )
+							{
+								// move to bombsite
+								me->SetTask( CCSBot::PLANT_BOMB );
+								me->Run();
+								me->MoveTo( pos, SAFEST_ROUTE );
+
+								return;
+							}
+						}
+					}
+				}
+				else
+				{
+					// small chance of sniper camping on offense, if we aren't carrying the bomb
+					if ( me->GetFriendsRemaining() && me->IsSniper() && RANDOM_FLOAT( 0, 100 ) < offenseSniperCampChance )
+					{
+						me->SetTask( CCSBot::MOVE_TO_SNIPER_SPOT );
+						me->Hide( me->GetLastKnownArea(), RANDOM_FLOAT( 10, 30 ), sniperHideRange, false );
+						me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+						me->PrintIfWatched( "Sniping!\n" );
+						return;
+					}
+
+					// if the bomb is loose (on the ground), go get it
+					if ( me->NoticeLooseBomb() )
+					{
+						me->FetchBomb();
+						return;
+					}
+
+					// if bomb has been planted, and we hear it, move to a hiding spot near the bomb and guard it
+					if ( !me->IsRogue() && me->GetGameState()->GetBombState() == CSGameState::PLANTED && me->GetGameState()->GetBombPosition() )
+					{
+						me->SetTask( CCSBot::GUARD_TICKING_BOMB );
+						me->Hide( TheNavAreaGrid.GetNavArea( me->GetGameState()->GetBombPosition() ), -1, 750, false );
+						return;
+					}
+				}
+			}
+			else	// CT ------------------------------------------------------------------------------------------
+			{
+				if ( me->GetGameState()->GetBombState() == CSGameState::PLANTED )
+				{
+					// if the bomb has been planted, attempt to defuse it
+					const Vector *bombPos = me->GetGameState()->GetBombPosition();
+					if ( bombPos )
+					{
+						// if someone is defusing the bomb, guard them
+						if ( manager->GetBombDefuser() )
+						{
+							if ( !me->IsRogue() )
+							{
+								me->SetTask( CCSBot::GUARD_BOMB_DEFUSER );
+								me->Hide( TheNavAreaGrid.GetNavArea( bombPos ), -1, 750, false );
+								return;
+							}
+						}
+						else if ( me->IsDoingScenario() )
+						{
+							// move to the bomb and defuse it
+							me->SetTask( CCSBot::DEFUSE_BOMB );
+							me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+							me->MoveTo( bombPos, SAFEST_ROUTE );
+							return;
+						}
+						else
+						{
+							// we're not allowed to defuse, guard the bomb zone
+							me->SetTask( CCSBot::GUARD_BOMB_ZONE );
+							me->Hide( TheNavAreaGrid.GetNavArea( bombPos ), -1, 750, false );
+							me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+							return;
+						}
+					}
+					else if ( me->GetGameState()->GetPlantedBombsite() != CSGameState::UNKNOWN )
+					{
+						// we know which bombsite, but not exactly where the bomb is, go there
+						const CCSBotManager::Zone *zone = manager->GetZone( me->GetGameState()->GetPlantedBombsite() );
+						if ( zone )
+						{
+							if ( me->IsDoingScenario() )
+							{
+								me->SetTask( CCSBot::DEFUSE_BOMB );
+								me->MoveTo( &zone->m_center, SAFEST_ROUTE );
+								me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+								return;
+							}
+							else
+							{
+								// we're not allowed to defuse, guard the bomb zone
+								me->SetTask( CCSBot::GUARD_BOMB_ZONE );
+								me->Hide( TheNavAreaGrid.GetNavArea( &zone->m_center ), -1, 750, false );
+								me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+								return;
+							}
+						}
+					}
+					else
+					{
+						// we dont know where the bomb is - we must search the bombsites
+
+						// find closest un-cleared bombsite
+						const CCSBotManager::Zone *zone = NULL;
+						float travelDistance = 10000000;
+
+						for ( int z = 0; z < manager->GetZoneCount(); ++z )
+						{
+							if ( manager->GetZone( z )->m_areaCount == 0 )
+								continue;
+
+							// don't check bombsites that have been cleared
+							if ( me->GetGameState()->IsBombsiteClear( z ) )
+								continue;
+
+							// just use the first overlapping nav area as a reasonable approximation
+							ShortestPathCost cost = ShortestPathCost();
+							float dist = NavAreaTravelDistance( me->GetLastKnownArea(),
+																TheNavAreaGrid.GetNearestNavArea( &manager->GetZone( z )->m_center ),
+																cost );
+
+							if ( dist < travelDistance )
+							{
+								zone = manager->GetZone( z );
+								travelDistance = dist;
+							}
+						}
+
+						if ( zone )
+						{
+							const float farAwayRange = 2000.0f;
+							if ( travelDistance > farAwayRange )
+							{
+								zone = NULL;
+							}
+						}
+
+						// if closest bombsite is "far away", pick one at random
+						if ( zone == NULL )
+						{
+							int zoneIndex = me->GetGameState()->GetNextBombsiteToSearch();
+							zone = manager->GetZone( zoneIndex );
+						}
+
+						// move to bombsite - if we reach it, we'll update its cleared status, causing us to select another
+						if ( zone )
+						{
+							const Vector *pos = manager->GetRandomPositionInZone( zone );
+							if ( pos )
+							{
+								me->SetTask( CCSBot::FIND_TICKING_BOMB );
+								me->MoveTo( pos, SAFEST_ROUTE );
+								return;
+							}
+						}
+					}
+				}
+
+				// if we have a sniper rifle, we like to camp, whether rogue or not
+				if ( me->IsSniper() )
+				{
+					if ( RANDOM_FLOAT( 0, 100 ) <= defenseSniperCampChance )
+					{
+						CNavArea *snipingArea = NULL;
+
+						// if the bomb is loose, snipe near it
+						if ( me->GetGameState()->IsLooseBombLocationKnown() )
+						{
+							snipingArea = TheNavAreaGrid.GetNearestNavArea( me->GetGameState()->GetBombPosition() );
+							me->PrintIfWatched( "Sniping near loose bomb\n" );
+						}
+						else
+						{
+							// snipe bomb zone(s)
+							const CCSBotManager::Zone *zone = manager->GetRandomZone();
+							if ( zone )
+							{
+								snipingArea = manager->GetRandomAreaInZone( zone );
+								me->PrintIfWatched( "Sniping near bombsite\n" );
+							}
+						}
+
+						if ( snipingArea )
+						{
+							me->SetTask( CCSBot::MOVE_TO_SNIPER_SPOT );
+							me->Hide( snipingArea, -1, sniperHideRange, false );
+							me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+							return;
+						}
+					}
+				}
+
+				// rogues just hunt, unless they want to snipe
+				// if the whole team has decided to rush, hunt
+				// if we know the bomb is dropped, hunt for enemies and the loose bomb
+				if ( me->IsRogue() || manager->IsDefenseRushing() || me->GetGameState()->IsLooseBombLocationKnown() )
+				{
+					me->Hunt();
+					return;
+				}
+
+				// the lower our morale gets, the more we want to camp the bomb zone(s)
+				// only decide to camp at the start of the round, or if we haven't seen anything for a long time
+				if ( me->IsSafe() || me->HasNotSeenEnemyForLongTime() )
+				{
+					float guardBombsiteChance = me->m_morale * -34.0f;
+
+					if ( RANDOM_FLOAT( 0, 100 ) < guardBombsiteChance )
+					{
+						float guardRange = 500.0f + 100.0f * (me->m_morale + 3);
+
+						// guard bomb zone(s)
+						const CCSBotManager::Zone *zone = manager->GetRandomZone();
+						if ( zone )
+						{
+							CNavArea *area = manager->GetRandomAreaInZone( zone );
+							if ( area )
+							{
+								me->PrintIfWatched( "I'm guarding a bombsite\n" );
+								me->GetChatter()->AnnouncePlan( "GoingToDefendBombsite", area->GetPlace() );
+								me->SetTask( CCSBot::GUARD_BOMB_ZONE );
+								me->Hide( area, -1, guardRange, false );
+								me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+								return;
+							}
 						}
 					}
 				}
 			}
-			bot->SetTask( CCSBot::TASK_RESCUE_HOSTAGES );
-			bot->SetTaskEntity( NULL );
-			bot->Run();
-			bot->SetDisposition( CCSBot::SELF_DEFENSE );
-			bot->MoveTo( manager->GetRandomPositionInZone( closest ), FASTEST_ROUTE );
-			bot->PrintIfWatched( "Trying to rescue hostages at the end of the round\n" );
-			return;
+
+			break;
 		}
-		bot->Hunt();
-		return;
-	}
-	if ( bot->m_isFollowing )
-	{
-		bot->ContinueFollowing();
-		return;
-	}
-	if ( manager->GetScenario() == CCSBotManager::SCENARIO_RESCUE_HOSTAGES )
-	{
-		if ( bot->m_iTeam == TERRORIST )
+
+		//======================================================================================================
+		case CCSBotManager::SCENARIO_ESCORT_VIP:
 		{
-			bool guardHostages = true;
-			if ( !bot->IsSafe() )
+			if ( me->m_iTeam == TERRORIST )
 			{
-				if ( game->m_isHostageTaken || game->AreAllHostagesBeingRescued() )
-					guardHostages = false;
+				// if we have a sniper rifle, we like to camp, whether rogue or not
+				if ( me->IsSniper() )
+				{
+					if ( RANDOM_FLOAT( 0, 100 ) <= defenseSniperCampChance )
+					{
+						// snipe escape zone(s)
+						const CCSBotManager::Zone *zone = manager->GetRandomZone();
+						if ( zone )
+						{
+							CNavArea *area = manager->GetRandomAreaInZone( zone );
+							if ( area )
+							{
+								me->SetTask( CCSBot::MOVE_TO_SNIPER_SPOT );
+								me->Hide( area, -1, sniperHideRange, false );
+								me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+								me->PrintIfWatched( "Sniping near escape zone\n" );
+								return;
+							}
+						}
+					}
+				}
+
+				// rogues just hunt, unless they want to snipe
+				// if the whole team has decided to rush, hunt
+				if ( me->IsRogue() || manager->IsDefenseRushing() )
+					break;
+
+				// the lower our morale gets, the more we want to camp the escape zone(s)
+				float guardEscapeZoneChance = me->m_morale * -34.0f;
+
+				if ( RANDOM_FLOAT( 0, 100 ) < guardEscapeZoneChance )
+				{
+					// guard escape zone(s)
+					const CCSBotManager::Zone *zone = manager->GetRandomZone();
+					if ( zone )
+					{
+						CNavArea *area = manager->GetRandomAreaInZone( zone );
+						if ( area )
+						{
+							// guard the escape zone - stay closer if our morale is low
+							me->SetTask( CCSBot::GUARD_VIP_ESCAPE_ZONE );
+							me->PrintIfWatched( "I'm guarding an escape zone\n" );
+
+							float escapeGuardRange = 750.0f + 250.0f * (me->m_morale + 3);
+							me->Hide( area, -1, escapeGuardRange, false );
+
+							me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+							return;
+						}
+					}
+				}
+			}
+			else	// CT
+			{
+				if ( me->m_bIsVIP )
+				{
+					// if early in round, pick a random zone, otherwise pick closest zone
+					const float earlyTime = 20.0f;
+					const CCSBotManager::Zone *zone = NULL;
+
+					if ( manager->GetElapsedRoundTime() < earlyTime )
+					{
+						// pick random zone
+						zone = manager->GetRandomZone();
+					}
+					else
+					{
+						// pick closest zone
+						zone = manager->GetClosestZone( me->GetLastKnownArea(), PathCost( me ) );
+					}
+
+					if ( zone )
+					{
+						// pick a random spot within the escape zone
+						const Vector *pos = manager->GetRandomPositionInZone( zone );
+						if ( pos )
+						{
+							// move to escape zone
+							me->SetTask( CCSBot::VIP_ESCAPE );
+							me->Run();
+							me->MoveTo( pos, SAFEST_ROUTE );
+
+							// tell team to follow
+							const float repeatTime = 30.0f;
+							if ( me->GetFriendsRemaining() &&
+									manager->GetRadioMessageInterval( EVENT_RADIO_FOLLOW_ME, me->m_iTeam ) > repeatTime )
+								me->SendRadioMessage( EVENT_RADIO_FOLLOW_ME );
+							return;
+						}
+					}
+				}
 				else
 				{
-					float chance = (manager->GetElapsedRoundTime() - bot->m_safeTime) * 100 / 120;
-					guardHostages = RANDOM_FLOAT( 0, 100 ) > chance;
+					// small chance of sniper camping on offense, if we aren't VIP
+					if ( me->GetFriendsRemaining() && me->IsSniper() && RANDOM_FLOAT( 0, 100 ) < offenseSniperCampChance )
+					{
+						me->SetTask( CCSBot::MOVE_TO_SNIPER_SPOT );
+						me->Hide( me->GetLastKnownArea(), RANDOM_FLOAT( 10, 30 ), sniperHideRange, false );
+						me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+						me->PrintIfWatched( "Sniping!\n" );
+						return;
+					}
 				}
 			}
-			if ( bot->IsSniper() && RANDOM_FLOAT( 0, 100 ) <= 75 )
+			break;
+		}
+
+		//======================================================================================================
+		case CCSBotManager::SCENARIO_RESCUE_HOSTAGES:
+		{
+			if ( me->m_iTeam == TERRORIST )
 			{
-				const Vector *position = game->GetRandomFreeHostagePosition();
-				if ( position && guardHostages )
+				bool campHostages;
+
+				// if we are in early game, camp the hostages
+				if ( me->IsSafe() )
 				{
-					bot->SetTask( CCSBot::TASK_MOVE_TO_SNIPER_SPOT );
-					bot->SetTaskEntity( NULL );
-					bot->PrintIfWatched( "Sniping near hostages\n" );
-					CNavArea *area = TheNavAreaGrid.GetNearestNavArea( position );
-					bot->Hide( area, -1, 2000, false );
-					bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-					return;
+					campHostages = true;
 				}
-				if ( bot->GuardRandomZone( 2000 ) )
+				else if ( me->GetGameState()->m_haveSomeHostagesBeenTaken || me->GetGameState()->AreAllHostagesBeingRescued() )
 				{
-					bot->SetTask( CCSBot::TASK_MOVE_TO_SNIPER_SPOT );
-					bot->SetTaskEntity( NULL );
-					bot->PrintIfWatched( "Sniping near a rescue zone\n" );
-					bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+					campHostages = false;
+				}
+				else
+				{
+					// later in the game, camp either hostages or escape zone
+					const float campZoneChance = (manager->GetElapsedRoundTime() - me->m_safeTime) * 100 / 120;
+
+					campHostages = (RANDOM_FLOAT( 0, 100 ) > campZoneChance) ? true : false;
+				}
+
+				// if we have a sniper rifle, we like to camp, whether rogue or not
+				if ( me->IsSniper() )
+				{
+					if ( RANDOM_FLOAT( 0, 100 ) <= defenseSniperCampChance )
+					{
+						const Vector *hostagePos = me->GetGameState()->GetRandomFreeHostagePosition();
+						if ( hostagePos && campHostages )
+						{
+							me->SetTask( CCSBot::MOVE_TO_SNIPER_SPOT );
+							me->PrintIfWatched( "Sniping near hostages\n" );
+							me->Hide( TheNavAreaGrid.GetNearestNavArea( hostagePos ), -1, sniperHideRange, false );
+							me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+							return;
+						}
+						else
+						{
+							// camp the escape zone(s)
+							if ( me->GuardRandomZone( sniperHideRange ) )
+							{
+								me->SetTask( CCSBot::MOVE_TO_SNIPER_SPOT );
+								me->PrintIfWatched( "Sniping near a rescue zone\n" );
+								me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+								return;
+							}
+						}
+					}
+				}
+
+				// if safe time is up, and we stumble across a hostage, guard it
+				if ( !me->IsSafe() && !me->IsRogue() )
+				{
+					CHostage *hostage = me->GetGameState()->GetNearestVisibleFreeHostage();
+					if ( hostage )
+					{
+						// we see a free hostage, guard it
+						CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &hostage->pev->origin );
+						if ( area )
+						{
+							me->SetTask( CCSBot::GUARD_HOSTAGES );
+							me->Hide( area, -1, 750, false );
+							me->PrintIfWatched( "I'm guarding hostages I found\n" );
+							// don't chatter here - he'll tell us when he's in his hiding spot
+							return;
+						}
+					}
+				}
+
+				// decide if we want to hunt, or guard
+				const float huntChance = 70.0f + 25.0f * me->m_morale;
+
+				// rogues just hunt, unless they want to snipe
+				// if the whole team has decided to rush, hunt
+				if ( me->GetFriendsRemaining() )
+				{
+					if ( me->IsRogue() || manager->IsDefenseRushing() || RANDOM_FLOAT( 0, 100 ) < huntChance )
+					{
+						me->Hunt();
+						return;
+					}
+				}
+
+				// decide whether to camp the hostages or the escape zones
+				const Vector *hostagePos = me->GetGameState()->GetRandomFreeHostagePosition();
+				if ( hostagePos && campHostages )
+				{
+					CNavArea *area = TheNavAreaGrid.GetNearestNavArea( hostagePos );
+					if ( area )
+					{
+						// guard the hostages - stay closer to hostages if our morale is low
+						me->SetTask( CCSBot::GUARD_HOSTAGES );
+						me->PrintIfWatched( "I'm guarding hostages\n" );
+
+						float hostageGuardRange = 750.0f + 250.0f * (me->m_morale + 3);			// 2000
+						me->Hide( area, -1, hostageGuardRange, false );
+						me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+
+						if ( RANDOM_FLOAT( 0, 100 ) < 50 )
+							me->GetChatter()->GuardingHostages( area->GetPlace(), true );
+
+						return;
+					}
+				}
+
+				// guard rescue zone(s)
+				if ( me->GuardRandomZone( 500 ) )
+				{
+					me->SetTask( CCSBot::GUARD_HOSTAGE_RESCUE_ZONE );
+					me->PrintIfWatched( "I'm guarding a rescue zone\n" );
+					me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+					me->GetChatter()->GuardingHostageEscapeZone( true );
 					return;
 				}
 			}
-			if ( !bot->IsSafe() && !bot->IsRogue() )
+			else	// CT ---------------------------------------------------------------------------------
 			{
-				CHostage *hostage = game->GetNearestVisibleFreeHostage();
+				// only decide to do something else if we aren't already rescuing hostages
+				if ( !me->GetHostageEscortCount() )
+				{
+					// small chance of sniper camping on offense
+					if ( me->GetFriendsRemaining() && me->IsSniper() && RANDOM_FLOAT( 0, 100 ) < offenseSniperCampChance )
+					{
+						me->SetTask( CCSBot::MOVE_TO_SNIPER_SPOT );
+						me->Hide( me->GetLastKnownArea(), RANDOM_FLOAT( 10, 30 ), sniperHideRange, false );
+						me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+						me->PrintIfWatched( "Sniping!\n" );
+						return;
+					}
+
+					if ( me->GetFriendsRemaining() && !me->GetHostageEscortCount() )
+					{
+						// rogues just hunt, unless all friends are dead
+						// if we have friends left, we might go hunting instead of hostage rescuing
+						const float huntChance = 33.3f;
+						if ( me->IsRogue() || RANDOM_FLOAT( 0, 100 ) < huntChance )
+						{
+							me->Hunt();
+							return;
+						}
+					}
+				}
+
+				// look for free hostages - CT's have radar so they know where hostages are at all times
+				CHostage *hostage = me->GetGameState()->GetNearestFreeHostage( NULL );
+
+				// if we are not allowed to do the scenario, guard the hostages to clear the area for the human(s)
+				if ( !me->IsDoingScenario() )
+				{
+					if ( hostage )
+					{
+						CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &hostage->pev->origin );
+						if ( area )
+						{
+							me->SetTask( CCSBot::GUARD_HOSTAGES );
+							me->Hide( area, -1, 750, false );
+							me->PrintIfWatched( "I'm securing the hostages for a human to rescue\n" );
+							return;
+						}
+					}
+
+					me->Hunt();
+					return;
+				}
+
+				bool fetchHostages = false;
+				bool rescueHostages = false;
+				const CCSBotManager::Zone *zone = NULL;
+				me->m_goalEntity = NULL;
+
+				// if we are escorting hostages, determine where to take them
+				if ( me->GetHostageEscortCount() )
+					zone = manager->GetClosestZone( me->GetLastKnownArea(), PathCost( me, FASTEST_ROUTE ) );
+
+				// if we are escorting hostages and there are more hostages to rescue,
+				// determine whether it's faster to rescue the ones we have, or go get the remaining ones
 				if ( hostage )
 				{
-					CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &hostage->pev->origin );
-					if ( area )
+					if ( zone )
 					{
-						bot->SetTask( CCSBot::TASK_GUARD_HOSTAGES );
-						bot->SetTaskEntity( NULL );
-						bot->Hide( area, -1, 750, false );
-						bot->PrintIfWatched( "I'm guarding hostages I found\n" );
-						return;
-					}
-				}
-			}
-			int morale = bot->m_morale;
-			if ( !bot->GetFriendsRemaining() || (!bot->IsRogue() && !manager->IsDefenseRushing() &&
-				morale * 25 + 70 <= RANDOM_FLOAT( 0, 100 )) )
-			{
-				const Vector *position = game->GetRandomFreeHostagePosition();
-				if ( position && guardHostages )
-				{
-					CNavArea *area = TheNavAreaGrid.GetNearestNavArea( position );
-					if ( area )
-					{
-						bot->SetTask( CCSBot::TASK_GUARD_HOSTAGES );
-						bot->SetTaskEntity( NULL );
-						bot->PrintIfWatched( "I'm guarding hostages\n" );
-						bot->Hide( area, -1, float( (bot->m_morale + 3) * 250 + 750 ), false );
-						bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-						if ( RANDOM_FLOAT( 0, 100 ) < 50 )
-							bot->GetChatter()->GuardingHostages( area->GetPlace(), true );
-						return;
-					}
-				}
-				if ( bot->GuardRandomZone( 500 ) )
-				{
-					bot->SetTask( CCSBot::TASK_GUARD_HOSTAGE_RESCUE_ZONE );
-					bot->SetTaskEntity( NULL );
-					bot->PrintIfWatched( "I'm guarding a rescue zone\n" );
-					bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-					bot->GetChatter()->GuardingHostageEscapeZone( true );
-					return;
-				}
-			}
-			bot->Hunt();
-			return;
-		}
-		if ( !bot->m_hostageEscortCount )
-		{
-			if ( bot->GetFriendsRemaining() && bot->IsSniper() && RANDOM_FLOAT( 0, 100 ) < 10 )
-				goto snipe;
-			if ( bot->GetFriendsRemaining() && !bot->m_hostageEscortCount &&
-				(bot->IsRogue() || RANDOM_FLOAT( 0, 100 ) < 33.3f) )
-			{
-				bot->Hunt();
-				return;
-			}
-		}
-		CHostage *hostage = game->GetNearestFreeHostage( NULL );
-		if ( !bot->IsDoingScenario() )
-		{
-			if ( hostage )
-			{
-				CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &hostage->pev->origin );
-				if ( area )
-				{
-					bot->SetTask( CCSBot::TASK_GUARD_HOSTAGES );
-					bot->SetTaskEntity( NULL );
-					bot->Hide( area, -1, 750, false );
-					bot->PrintIfWatched( "I'm securing the hostages for a human to rescue\n" );
-					return;
-				}
-			}
-			bot->Hunt();
-			return;
-		}
-		bot->m_avoidEntity = NULL;
-		const CCSBotManager::Zone *closest = NULL;
-		bool rescue = false;
-		if ( bot->m_hostageEscortCount && bot->m_lastKnownArea && manager->GetZoneCount() > 0 )
-		{
-			PathCost cost( bot, FASTEST_ROUTE );
-			double closestDistance = 100000000;
-			for ( int i = 0; i < manager->GetZoneCount(); ++i )
-			{
-				const CCSBotManager::Zone *zone = manager->GetZone( i );
-				if ( zone->m_areaCount )
-				{
-					float distance = NavAreaTravelDistance( bot->m_lastKnownArea, zone->m_area[0], cost );
-					if ( distance < closestDistance )
-					{
-						closestDistance = distance;
-						closest = zone;
-					}
-				}
-			}
-			if ( closest )
-			{
-				if ( !hostage )
-					rescue = true;
-				else
-				{
-					float zoneDistance = NavAreaTravelDistance( bot->m_lastKnownArea, closest->m_area[0], cost );
-					CNavArea *hostageArea = TheNavAreaGrid.GetNearestNavArea( &hostage->pev->origin );
-					float hostageDistance = NavAreaTravelDistance( bot->m_lastKnownArea, hostageArea, cost );
-					rescue = hostageDistance < 0 || hostageDistance > zoneDistance;
-				}
-			}
-		}
-		if ( rescue )
-		{
-			bot->SetTask( CCSBot::TASK_RESCUE_HOSTAGES );
-			bot->SetTaskEntity( NULL );
-			bot->Run();
-			bot->SetDisposition( CCSBot::SELF_DEFENSE );
-			bot->MoveTo( manager->GetRandomPositionInZone( closest ), FASTEST_ROUTE );
-			bot->PrintIfWatched( "I'm rescuing hostages\n" );
-			bot->GetChatter()->EscortingHostages();
-			return;
-		}
-		if ( !hostage )
-		{
-			bot->Hunt();
-			return;
-		}
-		bot->SetTask( CCSBot::TASK_COLLECT_HOSTAGES );
-		bot->SetTaskEntity( NULL );
-		bot->Run();
-		bot->m_avoidEntity = hostage;
-		bool escorting = bot->m_hostageEscortCount != 0;
-		bot->m_isWaitingForHostage = false;
-		bot->m_hostageWaitTimer.Invalidate();
-		bot->MoveTo( &hostage->pev->origin, escorting ? FASTEST_ROUTE : SAFEST_ROUTE );
-		bot->PrintIfWatched( "I'm collecting hostages\n" );
-		return;
-	}
-	if ( manager->GetScenario() == CCSBotManager::SCENARIO_ESCORT_VIP )
-	{
-		if ( bot->m_iTeam == TERRORIST )
-		{
-			if ( bot->IsSniper() && RANDOM_FLOAT( 0, 100 ) <= 75 )
-			{
-				const CCSBotManager::Zone *zone = manager->GetRandomZone();
-				if ( zone )
-				{
-					CNavArea *area = manager->GetRandomAreaInZone( zone );
-					if ( area )
-					{
-						bot->SetTask( CCSBot::TASK_MOVE_TO_SNIPER_SPOT );
-						bot->SetTaskEntity( NULL );
-						bot->Hide( area, -1, 2000, false );
-						bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-						bot->PrintIfWatched( "Sniping near escape zone\n" );
-						return;
-					}
-				}
-			}
-			if ( !bot->IsRogue() && !manager->IsDefenseRushing() &&
-				bot->m_morale * -34.0f > RANDOM_FLOAT( 0, 100 ) )
-			{
-				const CCSBotManager::Zone *zone = manager->GetRandomZone();
-				if ( zone )
-				{
-					CNavArea *area = manager->GetRandomAreaInZone( zone );
-					if ( area )
-					{
-						bot->SetTask( CCSBot::TASK_GUARD_VIP_ESCAPE_ZONE );
-						bot->SetTaskEntity( NULL );
-						bot->PrintIfWatched( "I'm guarding an escape zone\n" );
-						bot->Hide( area, -1, float( (bot->m_morale + 3) * 250 + 750 ), false );
-						bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-						return;
-					}
-				}
-			}
-			bot->Hunt();
-			return;
-		}
-		if ( !bot->m_bIsVIP )
-		{
-			if ( bot->GetFriendsRemaining() && bot->IsSniper() && RANDOM_FLOAT( 0, 100 ) < 10 )
-				goto snipe;
-			bot->Hunt();
-			return;
-		}
-		const CCSBotManager::Zone *zone = NULL;
-		if ( manager->GetElapsedRoundTime() >= 20 )
-		{
-			PathCost cost( bot, SAFEST_ROUTE );
-			double closestDistance = 100000000;
-			if ( bot->m_lastKnownArea )
-			{
-				for ( int i = 0; i < manager->GetZoneCount(); ++i )
-				{
-					const CCSBotManager::Zone *candidate = manager->GetZone( i );
-					if ( candidate->m_areaCount )
-					{
-						float distance = NavAreaTravelDistance( bot->m_lastKnownArea, candidate->m_area[0], cost );
-						if ( distance < closestDistance )
-						{
-							closestDistance = distance;
-							zone = candidate;
-						}
-					}
-				}
-			}
-		}
-		else
-			zone = manager->GetRandomZone();
-		if ( zone )
-		{
-			const Vector *position = manager->GetRandomPositionInZone( zone );
-			if ( position )
-			{
-				bot->SetTask( CCSBot::TASK_VIP_ESCAPE );
-				bot->SetTaskEntity( NULL );
-				bot->Run();
-				bot->MoveTo( position, SAFEST_ROUTE );
-				if ( bot->GetFriendsRemaining() && manager->GetRadioMessageInterval( EVENT_RADIO_FOLLOW_ME, bot->m_iTeam ) > 30 )
-					bot->SendRadioMessage( EVENT_RADIO_FOLLOW_ME );
-				return;
-			}
-		}
-		bot->Hunt();
-		return;
-	}
-	if ( manager->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB )
-	{
-		if ( bot->GetFriendsRemaining() && bot->IsSniper() && RANDOM_FLOAT( 0, 100 ) < 10 )
-			goto snipe;
-		bot->Hunt();
-		return;
-	}
-	if ( bot->m_iTeam == TERRORIST )
-	{
-		if ( game->GetBombState() == CSGameState::BOMB_PLANTED )
-		{
-			if ( game->GetPlantedBombsite() != -1 )
-			{
-				const CCSBotManager::Zone *zone = manager->GetZone( game->GetPlantedBombsite() );
-				bot->SetTask( CCSBot::TASK_GUARD_TICKING_BOMB );
-				bot->SetTaskEntity( NULL );
-				Place place = TheNavAreaGrid.GetPlace( &zone->m_center );
-				if ( place )
-				{
-					const Vector *spot = FindRandomHidingSpot( bot, place, bot->IsSniper() );
-					if ( spot )
-					{
-						bot->Hide( spot, -1, false );
-						return;
-					}
-				}
-				bot->Hide( TheNavAreaGrid.GetNearestNavArea( &zone->m_center ), -1, 750, false );
-				return;
-			}
-			bot->GetChatter()->RequestBombLocation();
-			const CCSBotManager::Zone *zone = manager->GetZone( game->GetNextBombsiteToSearch() );
-			const Vector *position = manager->GetRandomPositionInZone( zone );
-			if ( position )
-			{
-				bot->SetTask( CCSBot::TASK_FIND_TICKING_BOMB );
-				bot->SetTaskEntity( NULL );
-				bot->MoveTo( position, SAFEST_ROUTE );
-				return;
-			}
-			bot->Hunt();
-			return;
-		}
-		if ( bot->m_bHasC4 )
-		{
-			if ( bot->m_signals.GetState() & SIGNAL_BOMB )
-			{
-				bot->SetTask( CCSBot::TASK_PLANT_BOMB );
-				bot->SetTaskEntity( NULL );
-				bot->PlantBomb();
-				bot->GetChatter()->PlantingTheBomb( bot->GetPlace() );
-				return;
-			}
-			const CCSBotManager::Zone *closest = NULL;
-			if ( gpGlobals->time >= manager->m_earliestBombPlantTimestamp && bot->m_lastKnownArea )
-			{
-				PathCost cost( bot, SAFEST_ROUTE );
-				double closestDistance = 100000000;
-				for ( int i = 0; i < manager->GetZoneCount(); ++i )
-				{
-					const CCSBotManager::Zone *zone = manager->GetZone( i );
-					if ( zone->m_areaCount )
-					{
-						float distance = NavAreaTravelDistance( bot->m_lastKnownArea, zone->m_area[0], cost );
-						if ( distance < closestDistance )
-						{
-							closestDistance = distance;
-							closest = zone;
-						}
-					}
-				}
-			}
-			if ( closest )
-			{
-				const Vector *position = manager->GetRandomPositionInZone( closest );
-				if ( position )
-				{
-					bot->SetTask( CCSBot::TASK_PLANT_BOMB );
-					bot->SetTaskEntity( NULL );
-					bot->Run();
-					bot->MoveTo( position, SAFEST_ROUTE );
-					return;
-				}
-			}
-			bot->Hunt();
-			return;
-		}
-		if ( bot->GetFriendsRemaining() && bot->IsSniper() && RANDOM_FLOAT( 0, 100 ) < 10 )
-			goto snipe;
-		if ( bot->NoticeLooseBomb() )
-		{
-			bot->FetchBomb();
-			return;
-		}
-		if ( !bot->IsRogue() && game->GetBombState() == CSGameState::BOMB_PLANTED && game->GetBombPosition() )
-		{
-			bot->SetTask( CCSBot::TASK_GUARD_TICKING_BOMB );
-			bot->SetTaskEntity( NULL );
-			bot->Hide( TheNavAreaGrid.GetNavArea( game->GetBombPosition() ), -1, 750, false );
-			return;
-		}
-		bot->Hunt();
-		return;
-	}
-	if ( game->GetBombState() == CSGameState::BOMB_PLANTED )
-	{
-		const Vector *position = game->GetBombPosition();
-		if ( position )
-		{
-			if ( manager->GetBombDefuser() )
-			{
-				if ( !bot->IsRogue() )
-				{
-					bot->SetTask( CCSBot::TASK_GUARD_BOMB_DEFUSER );
-					bot->SetTaskEntity( NULL );
-					bot->Hide( TheNavAreaGrid.GetNavArea( position ), -1, 750, false );
-					return;
-				}
-			}
-			else
-			{
-				if ( bot->IsDoingScenario() )
-				{
-					bot->SetTask( CCSBot::TASK_DEFUSE_BOMB );
-					bot->SetTaskEntity( NULL );
-					bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-					bot->MoveTo( position, SAFEST_ROUTE );
-				}
-				else
-				{
-					bot->SetTask( CCSBot::TASK_FETCH_BOMB );
-					bot->SetTaskEntity( NULL );
-					bot->Hide( TheNavAreaGrid.GetNavArea( position ), -1, 750, false );
-					bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-				}
-				return;
-			}
-		}
-		else if ( game->GetPlantedBombsite() != -1 )
-		{
-			const CCSBotManager::Zone *zone = manager->GetZone( game->GetPlantedBombsite() );
-			if ( !bot->IsDoingScenario() )
-			{
-				bot->SetTask( CCSBot::TASK_FETCH_BOMB );
-				bot->SetTaskEntity( NULL );
-				bot->Hide( TheNavAreaGrid.GetNavArea( &zone->m_center ), -1, 750, false );
-			}
-			else
-			{
-				bot->SetTask( CCSBot::TASK_DEFUSE_BOMB );
-				bot->SetTaskEntity( NULL );
-				bot->MoveTo( &zone->m_center, SAFEST_ROUTE );
-			}
-			bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-			return;
-		}
-		else
-		{
-			const CCSBotManager::Zone *closest = NULL;
-			float closestDistance = 10000000;
-			ShortestPathCost cost;
-			for ( int i = 0; i < manager->GetZoneCount(); ++i )
-			{
-				const CCSBotManager::Zone *zone = manager->GetZone( i );
-				if ( zone->m_areaCount && !game->IsBombsiteClear( i ) )
-				{
-					CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &zone->m_center );
-					float distance = NavAreaTravelDistance( bot->m_lastKnownArea, area, cost );
-					if ( distance < closestDistance )
-					{
-						closestDistance = distance;
-						closest = zone;
-					}
-				}
-			}
-			if ( !closest || closestDistance > 2000 )
-				closest = manager->GetZone( game->GetNextBombsiteToSearch() );
-			const Vector *target = manager->GetRandomPositionInZone( closest );
-			if ( target )
-			{
-				bot->SetTask( CCSBot::TASK_FIND_TICKING_BOMB );
-				bot->SetTaskEntity( NULL );
-				bot->MoveTo( target, SAFEST_ROUTE );
-				return;
-			}
-		}
-	}
-	if ( bot->IsSniper() && RANDOM_FLOAT( 0, 100 ) <= 75 )
-	{
-		CNavArea *area = NULL;
-		if ( game->IsLooseBombLocationKnown() )
-		{
-			area = TheNavAreaGrid.GetNearestNavArea( game->GetBombPosition() );
-			bot->PrintIfWatched( "Sniping near loose bomb\n" );
-		}
-		else
-		{
-			const CCSBotManager::Zone *zone = manager->GetRandomZone();
-			if ( zone )
-			{
-				area = manager->GetRandomAreaInZone( zone );
-				bot->PrintIfWatched( "Sniping near bombsite\n" );
-			}
-		}
-		if ( area )
-		{
-			bot->SetTask( CCSBot::TASK_MOVE_TO_SNIPER_SPOT );
-			bot->SetTaskEntity( NULL );
-			bot->Hide( area, -1, 2000, false );
-			bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-			return;
-		}
-	}
-	if ( !bot->IsRogue() && !manager->IsDefenseRushing() && !game->IsLooseBombLocationKnown() &&
-		(bot->IsSafe() || bot->HasNotSeenEnemyForLongTime()) && bot->m_morale * -34.0f > RANDOM_FLOAT( 0, 100 ) )
-	{
-		int morale = bot->m_morale;
-		const CCSBotManager::Zone *zone = manager->GetRandomZone();
-		if ( zone )
-		{
-			CNavArea *area = manager->GetRandomAreaInZone( zone );
-			if ( area )
-			{
-				bot->PrintIfWatched( "I'm guarding a bombsite\n" );
-				bot->GetChatter()->AnnouncePlan( "GoingToDefendBombsite", area->GetPlace() );
-				bot->SetTask( CCSBot::TASK_FETCH_BOMB );
-				bot->SetTaskEntity( NULL );
-				bot->Hide( area, -1, float( (morale + 3) * 100 + 500 ), false );
-				bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-				return;
-			}
-		}
-	}
-	bot->Hunt();
-	return;
+						PathCost cost( me, FASTEST_ROUTE );
+						float toZone = NavAreaTravelDistance( me->GetLastKnownArea(), zone->m_area[0], cost );
+						float toHostage = NavAreaTravelDistance( me->GetLastKnownArea(), TheNavAreaGrid.GetNearestNavArea( &hostage->pev->origin ), cost );
 
-snipe:
-	bot->SetTask( CCSBot::TASK_MOVE_TO_SNIPER_SPOT );
-	bot->SetTaskEntity( NULL );
-	bot->Hide( bot->m_lastKnownArea, RANDOM_FLOAT( 10, 30 ), 2000, false );
-	bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-	bot->PrintIfWatched( "Sniping!\n" );
+						if ( toHostage < 0.0f )
+						{
+							rescueHostages = true;
+						}
+						else
+						{
+							if ( toZone < toHostage )
+								rescueHostages = true;
+							else
+								fetchHostages = true;
+						}
+					}
+					else
+					{
+						fetchHostages = true;
+					}
+				}
+				else if ( zone )
+				{
+					rescueHostages = true;
+				}
+
+				if ( fetchHostages )
+				{
+					// go get hostages
+					me->SetTask( CCSBot::COLLECT_HOSTAGES );
+					me->Run();
+					me->m_goalEntity = hostage;
+					me->m_isWaitingForHostage = false;
+					me->m_inhibitWaitingForHostageTimer.Invalidate();
+
+					// if we already have some hostages, move to the others by the quickest route
+					RouteType route = (me->GetHostageEscortCount()) ? FASTEST_ROUTE : SAFEST_ROUTE;
+					me->MoveTo( &hostage->pev->origin, route );
+
+					me->PrintIfWatched( "I'm collecting hostages\n" );
+					return;
+				}
+
+				if ( rescueHostages )
+				{
+					me->SetTask( CCSBot::RESCUE_HOSTAGES );
+					me->Run();
+					me->SetDisposition( CCSBot::SELF_DEFENSE );
+					me->MoveTo( manager->GetRandomPositionInZone( zone ), FASTEST_ROUTE );
+					me->PrintIfWatched( "I'm rescuing hostages\n" );
+					me->GetChatter()->EscortingHostages();
+					return;
+				}
+			}
+			break;
+		}
+
+		default:	// deathmatch
+		{
+			// sniping check
+			if ( me->GetFriendsRemaining() && me->IsSniper() && RANDOM_FLOAT( 0, 100 ) < offenseSniperCampChance )
+			{
+				me->SetTask( CCSBot::MOVE_TO_SNIPER_SPOT );
+				me->Hide( me->GetLastKnownArea(), RANDOM_FLOAT( 10, 30 ), sniperHideRange, false );
+				me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+				me->PrintIfWatched( "Sniping!\n" );
+				return;
+			}
+			break;
+		}
+	}
+
+	// if we have nothing special to do, go hunting for enemies
+	me->Hunt();
 }
 
 const char *IdleState::GetName() const

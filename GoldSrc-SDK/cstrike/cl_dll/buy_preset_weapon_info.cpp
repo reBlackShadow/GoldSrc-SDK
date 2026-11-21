@@ -1,3 +1,9 @@
+//====== Copyright © 1996-2005, Valve Corporation, All rights reserved. =======
+//
+// Purpose: BuyPresetWeapon implementation, and misc knowledge relating to weapons
+//
+//=============================================================================
+
 #include "buy_presets.h"
 #include "hud.h"
 #include "ammohistory.h"
@@ -9,55 +15,134 @@
 #include <math.h>
 #include <string.h>
 
+//--------------------------------------------------------------------------------------------------------------
+WeaponIdType ClientWeaponIDToGameWeaponID( ClientWeaponIdType id )
+{
+	switch ( id )
+	{
+	case ID_NONE:
+		return WEAPON_NONE;
+	case ID_P228:
+		return WEAPON_P228;
+	case ID_SHIELD:
+		return WEAPON_SHIELDGUN;
+	case ID_SCOUT:
+		return WEAPON_SCOUT;
+	case ID_HEGRENADE:
+		return WEAPON_NONE;
+	case ID_XM1014:
+		return WEAPON_XM1014;
+	case ID_C4:
+		return WEAPON_C4;
+	case ID_MAC10:
+		return WEAPON_MAC10;
+	case ID_AUG:
+		return WEAPON_AUG;
+	case ID_SMOKEGRENADE:
+		return WEAPON_NONE;
+	case ID_ELITES:
+		return WEAPON_ELITE;
+	case ID_FIVESEVEN:
+		return WEAPON_FIVESEVEN;
+	case ID_UMP45:
+		return WEAPON_UMP45;
+	case ID_SG550:
+		return WEAPON_SG550;
+	case ID_GALIL:
+		return WEAPON_GALIL;
+	case ID_FAMAS:
+		return WEAPON_FAMAS;
+	case ID_USP:
+		return WEAPON_USP;
+	case ID_GLOCK18:
+		return WEAPON_GLOCK18;
+	case ID_AWP:
+		return WEAPON_AWP;
+	case ID_MP5N:
+		return WEAPON_MP5N;
+	case ID_M249:
+		return WEAPON_M249;
+	case ID_M3:
+		return WEAPON_M3;
+	case ID_M4A1:
+		return WEAPON_M4A1;
+	case ID_TMP:
+		return WEAPON_TMP;
+	case ID_G3SG1:
+		return WEAPON_G3SG1;
+	case ID_FLASHBANG:
+		return WEAPON_NONE;
+	case ID_DEAGLE:
+		return WEAPON_DEAGLE;
+	case ID_SG552:
+		return WEAPON_SG552;
+	case ID_AK47:
+		return WEAPON_AK47;
+	case ID_KNIFE:
+		return WEAPON_NONE;
+	case ID_P90:
+		return WEAPON_P90;
+	}
+	return WEAPON_NONE;
+}
+
+//--------------------------------------------------------------------------------------------------------------
 struct WeaponDisplayNameInfo
 {
-	WeaponIdType	id;
-	const char*		displayName;
+	WeaponIdType id;
+	const char *displayName;
 };
 
+//--------------------------------------------------------------------------------------------------------------
+// NOTE: Array must be NULL-terminated
 static const WeaponDisplayNameInfo weaponDisplayNameInfo[] =
 {
-	{ WEAPON_P228, "#Cstrike_TitlesTXT_P228" },
-	{ WEAPON_GLOCK, "#Cstrike_TitlesTXT_Glock18" },
-	{ WEAPON_GLOCK18, "#Cstrike_TitlesTXT_Glock18" },
-	{ WEAPON_SCOUT, "#Cstrike_TitlesTXT_Scout" },
-	{ WEAPON_XM1014, "#Cstrike_TitlesTXT_AutoShotgun" },
-	{ WEAPON_MAC10, "#Cstrike_TitlesTXT_Mac10_Short" },
-	{ WEAPON_AUG, "#Cstrike_TitlesTXT_Aug" },
-	{ WEAPON_ELITE, "#Cstrike_TitlesTXT_Beretta96G" },
-	{ WEAPON_FIVESEVEN, "#Cstrike_TitlesTXT_ESFiveSeven" },
-	{ WEAPON_UMP45, "#Cstrike_TitlesTXT_KMUMP45" },
-	{ WEAPON_SG550, "#Cstrike_TitlesTXT_SG550" },
-	{ WEAPON_GALIL, "#Cstrike_TitlesTXT_Galil" },
-	{ WEAPON_FAMAS, "#Cstrike_TitlesTXT_Famas" },
-	{ WEAPON_USP, "#Cstrike_TitlesTXT_USP45" },
-	{ WEAPON_AWP, "#Cstrike_TitlesTXT_ArcticWarfareMagnum" },
-	{ WEAPON_MP5N, "#Cstrike_TitlesTXT_mp5navy" },
-	{ WEAPON_M249, "#Cstrike_TitlesTXT_ESM249" },
-	{ WEAPON_M3, "#Cstrike_TitlesTXT_Leone12" },
-	{ WEAPON_M4A1, "#Cstrike_TitlesTXT_M4A1_Short" },
-	{ WEAPON_TMP, "#Cstrike_TitlesTXT_tmp" },
-	{ WEAPON_G3SG1, "#Cstrike_TitlesTXT_G3SG1" },
-	{ WEAPON_DEAGLE, "#Cstrike_TitlesTXT_DesertEagle" },
-	{ WEAPON_SG552, "#Cstrike_TitlesTXT_SG552" },
-	{ WEAPON_AK47, "#Cstrike_TitlesTXT_AK47" },
-	{ WEAPON_P90, "#Cstrike_TitlesTXT_ESC90" },
-	{ WEAPON_SHIELDGUN, "#Cstrike_TitlesTXT_TactShield" },
-	{ WEAPON_NONE, "#Cstrike_CurrentWeapon" }
+	{ WEAPON_P228,		"#Cstrike_TitlesTXT_P228" },
+	{ WEAPON_GLOCK,		"#Cstrike_TitlesTXT_Glock18" },
+	{ WEAPON_GLOCK18,	"#Cstrike_TitlesTXT_Glock18" },
+	{ WEAPON_SCOUT,		"#Cstrike_TitlesTXT_Scout" },
+	{ WEAPON_XM1014,	"#Cstrike_TitlesTXT_AutoShotgun" },
+	{ WEAPON_MAC10,		"#Cstrike_TitlesTXT_Mac10_Short" },
+	{ WEAPON_AUG,		"#Cstrike_TitlesTXT_Aug" },
+	{ WEAPON_ELITE,		"#Cstrike_TitlesTXT_Beretta96G" },
+	{ WEAPON_FIVESEVEN,	"#Cstrike_TitlesTXT_ESFiveSeven" },
+	{ WEAPON_UMP45,		"#Cstrike_TitlesTXT_KMUMP45" },
+	{ WEAPON_SG550,		"#Cstrike_TitlesTXT_SG550" },
+	{ WEAPON_GALIL,		"#Cstrike_TitlesTXT_Galil" },
+	{ WEAPON_FAMAS,		"#Cstrike_TitlesTXT_Famas" },
+	{ WEAPON_USP,		"#Cstrike_TitlesTXT_USP45" },
+	{ WEAPON_AWP,		"#Cstrike_TitlesTXT_ArcticWarfareMagnum" },
+	{ WEAPON_MP5N,		"#Cstrike_TitlesTXT_mp5navy" },
+	{ WEAPON_M249,		"#Cstrike_TitlesTXT_ESM249" },
+	{ WEAPON_M3,		"#Cstrike_TitlesTXT_Leone12" },
+	{ WEAPON_M4A1,		"#Cstrike_TitlesTXT_M4A1_Short" },
+	{ WEAPON_TMP,		"#Cstrike_TitlesTXT_tmp" },
+	{ WEAPON_G3SG1,		"#Cstrike_TitlesTXT_G3SG1" },
+	{ WEAPON_DEAGLE,	"#Cstrike_TitlesTXT_DesertEagle" },
+	{ WEAPON_SG552,		"#Cstrike_TitlesTXT_SG552" },
+	{ WEAPON_AK47,		"#Cstrike_TitlesTXT_AK47" },
+	{ WEAPON_P90,		"#Cstrike_TitlesTXT_ESC90" },
+	{ WEAPON_SHIELDGUN,	"#Cstrike_TitlesTXT_TactShield" },
+
+	{ WEAPON_NONE,		"#Cstrike_CurrentWeapon" }
 };
 
-const wchar_t* WeaponIDToDisplayName( WeaponIdType weaponID )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Returns the display name for a weapon, based on it's weaponID
+ */
+const wchar_t *WeaponIDToDisplayName( WeaponIdType weaponID )
 {
-	for ( const WeaponDisplayNameInfo* info = weaponDisplayNameInfo; info->displayName; ++info )
-	{
-		if ( info->id == weaponID )
-			return vgui2::localize()->Find( info->displayName );
-	}
+	for ( int i = 0; weaponDisplayNameInfo[i].displayName; ++i )
+		if ( weaponDisplayNameInfo[i].id == weaponID )
+			return vgui2::localize()->Find( weaponDisplayNameInfo[i].displayName );
 
 	return NULL;
 }
 
-BuyPresetWeapon::BuyPresetWeapon()
+//--------------------------------------------------------------------------------------------------------------
+//--------------------------------------------------------------------------------------------------------------
+BuyPresetWeapon::BuyPresetWeapon( void )
 {
 	m_name = NULL;
 	m_weaponID = WEAPON_NONE;
@@ -66,6 +151,7 @@ BuyPresetWeapon::BuyPresetWeapon()
 	m_fillAmmo = true;
 }
 
+//--------------------------------------------------------------------------------------------------------------
 BuyPresetWeapon::BuyPresetWeapon( WeaponIdType weaponID )
 {
 	m_name = WeaponIDToDisplayName( weaponID );
@@ -75,87 +161,98 @@ BuyPresetWeapon::BuyPresetWeapon( WeaponIdType weaponID )
 	m_fillAmmo = true;
 }
 
-BuyPresetWeapon& BuyPresetWeapon::operator=( const BuyPresetWeapon& other )
+//--------------------------------------------------------------------------------------------------------------
+BuyPresetWeapon &BuyPresetWeapon::operator=( const BuyPresetWeapon &other )
 {
 	m_name = other.m_name;
 	m_weaponID = other.m_weaponID;
 	m_ammoType = other.m_ammoType;
 	m_ammoAmount = other.m_ammoAmount;
 	m_fillAmmo = other.m_fillAmmo;
+
 	return *this;
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Sets the WEAPON_* weapon ID (and resets ammo, etc)
+ */
 void BuyPresetWeapon::SetWeaponID( WeaponIdType weaponID )
 {
 	m_name = WeaponIDToDisplayName( weaponID );
 	m_weaponID = weaponID;
 }
 
-WeaponIdType ClientWeaponIDToGameWeaponID( ClientWeaponIdType weaponID )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Returns the number of clips that will have to be bought for the specified BuyPresetWeapon
+ */
+int CalcClipsNeeded( const BuyPresetWeapon *pWeapon, const WeaponInfoStruct *pInfo, const int *ammo )
 {
-	if ( weaponID < ID_P228 || weaponID > ID_MAX )
-		return WEAPON_NONE;
-
-	switch ( weaponID )
+	int numClips = 0;
+	if ( pInfo && pWeapon && pInfo->buyClipSize && pInfo->ammoType >= 0 )
 	{
-	case ID_SHIELD:
-		return WEAPON_SHIELDGUN;
-	case ID_HEGRENADE:
-	case ID_SMOKEGRENADE:
-	case ID_FLASHBANG:
-	case ID_KNIFE:
-		return WEAPON_NONE;
-	default:
-		return (WeaponIdType)weaponID;
+		switch ( pWeapon->GetAmmoType() )
+		{
+		case AMMO_CLIPS:
+			numClips = pWeapon->GetAmmoAmount();
+			if ( pWeapon->GetWeaponID() == WEAPON_NONE && numClips >= NUM_CLIPS_FOR_CURRENT )
+			{
+				numClips = (int)ceilf( (float)pInfo->maxRounds / pInfo->buyClipSize );
+			}
+			numClips = min( (int)ceilf( (float)pInfo->maxRounds / pInfo->buyClipSize ), numClips );
+
+			numClips -= ammo[pInfo->ammoType] / pInfo->buyClipSize;
+			if ( numClips < 0 || ammo[pInfo->ammoType] == pInfo->maxRounds )
+			{
+				numClips = 0;
+			}
+			break;
+		case AMMO_ROUNDS:
+			{
+				int roundsNeeded = pWeapon->GetAmmoAmount() - ammo[pInfo->ammoType];
+				if ( roundsNeeded > 0 )
+				{
+					numClips = (int)( ceil( (double)roundsNeeded ) / pInfo->buyClipSize );
+				}
+				else
+				{
+					numClips = 0;
+				}
+			}
+			break;
+		case AMMO_PERCENT:
+			{
+				int roundsNeeded = pWeapon->GetAmmoAmount() * pInfo->maxRounds - ammo[pInfo->ammoType];
+				roundsNeeded = (int)( roundsNeeded * 0.01f );
+				if ( roundsNeeded > 0 )
+				{
+					numClips = (int)ceilf( (float)roundsNeeded / pInfo->buyClipSize );
+				}
+				else
+				{
+					numClips = 0;
+				}
+			}
+			break;
+		}
 	}
+	return numClips;
 }
 
-int CalcClipsNeeded( const BuyPresetWeapon* weapon, const WeaponInfoStruct* info, const int* ammo )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Returns true if the client can currently buy the weapon according to class/gamemode restrictions.  Returns
+ *  true also if the player owns the weapon already.
+ */
+bool CanBuyWeapon( ClientWeaponIdType currentPrimaryID, ClientWeaponIdType currentSecondaryID, WeaponIdType weaponID )
 {
-	if ( !info || !weapon || !info->buyClipSize || info->ammoType < 0 )
-		return 0;
+	if ( currentPrimaryID == ID_SHIELD && weaponID == WEAPON_ELITE )
+	{
+		return false;
+	}
 
-	switch ( weapon->GetAmmoType() )
-	{
-	case AMMO_ROUNDS:
-	{
-		int rounds = weapon->GetAmmoAmount() - ammo[info->ammoType];
-		if ( rounds > 0 )
-			return (int)( ceil( (double)rounds ) / info->buyClipSize );
-		return 0;
-	}
-	case AMMO_PERCENT:
-	{
-		float wantedRounds = ( weapon->GetAmmoAmount() * info->maxRounds - ammo[info->ammoType] ) * 0.01f;
-		int rounds = (int)wantedRounds;
-		if ( rounds > 0 )
-			return (int)ceilf( (float)rounds / info->buyClipSize );
-		return 0;
-	}
-	case AMMO_CLIPS:
-	{
-		int clips = weapon->GetAmmoAmount();
-		int maxClips = (int)ceilf( (float)info->maxRounds / info->buyClipSize );
-		if ( weapon->GetWeaponID() == WEAPON_NONE && clips >= NUM_CLIPS_FOR_CURRENT )
-			clips = maxClips;
-		if ( clips > maxClips )
-			clips = maxClips;
-
-		clips -= ammo[info->ammoType] / info->buyClipSize;
-		if ( ammo[info->ammoType] != info->maxRounds && clips >= 0 )
-			return clips;
-		return 0;
-	}
-	default:
-		return 0;
-	}
-}
-
-bool CanBuyWeapon( ClientWeaponIdType currentPrimaryID, ClientWeaponIdType currentSecondaryID,
-	WeaponIdType weaponID )
-{
-	if ( ( weaponID == WEAPON_ELITE && currentPrimaryID == ID_SHIELD )
-		|| ( currentSecondaryID == ID_ELITES && weaponID == WEAPON_SHIELDGUN ) )
+	if ( currentSecondaryID == ID_ELITES && weaponID == WEAPON_SHIELDGUN )
 	{
 		return false;
 	}
@@ -163,243 +260,342 @@ bool CanBuyWeapon( ClientWeaponIdType currentPrimaryID, ClientWeaponIdType curre
 	return CanBuyWeaponByMaptype( g_iTeamNumber, weaponID, IsASMapType() );
 }
 
-void FillClientAmmo( int* ammo )
+//--------------------------------------------------------------------------------------------------------------
+static bool IsPrimaryWeaponClassID( WeaponClassType classId )
 {
-	memset( ammo, 0, sizeof( int ) * AMMO_MAX_TYPES );
-	for ( int id = ID_NONE; id <= ID_MAX; ++id )
+	switch ( classId )
 	{
-		WeaponIdType weaponID = ClientWeaponIDToGameWeaponID( (ClientWeaponIdType)id );
-		if ( weaponID == WEAPON_NONE )
-			continue;
-
-		const WeaponInfoStruct* info = GetWeaponInfo( weaponID );
-		int rounds = gWR.CountAmmo( gWR.GetWeapon( id )->iAmmoType );
-		if ( rounds > 0 && info && ammo[info->ammoType] < rounds )
-			ammo[info->ammoType] = rounds;
-	}
-}
-
-ClientWeaponIdType GetClientWeaponID( bool primary )
-{
-	for ( int id = ID_NONE; id <= ID_MAX; ++id )
-	{
-		WEAPON* weapon = gWR.GetWeapon( id );
-		if ( !gWR.GetWeaponSlot( weapon->iSlot, weapon->iSlotPos ) )
-			continue;
-
-		WeaponIdType weaponID = ClientWeaponIDToGameWeaponID( (ClientWeaponIdType)id );
-		if ( primary ? IsPrimaryWeapon( weaponID ) : IsSecondaryWeapon( weaponID ) )
-			return (ClientWeaponIdType)id;
+	case WEAPONCLASS_SUBMACHINEGUN:
+	case WEAPONCLASS_SHOTGUN:
+	case WEAPONCLASS_MACHINEGUN:
+	case WEAPONCLASS_RIFLE:
+	case WEAPONCLASS_SNIPERRIFLE:
+		return true;
 	}
 
-	return ID_NONE;
+	return false;
 }
 
-static std::vector<BuyPresetWeapon> CareerWeaponListForClass( WeaponClassType weaponClassID )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Returns true if the weapon ID is for a primary weapon
+ */
+static bool IsPrimaryWeaponID( WeaponIdType id )
 {
-	std::vector<BuyPresetWeapon> weapons;
+	if ( id == WEAPON_SHIELDGUN )
+		return true;
 
+	const char *alias = WeaponIDToAlias( id );
+	if ( !alias )
+	{
+		return false;
+	}
+
+	WeaponClassType classId = AliasToWeaponClass( alias );
+	return IsPrimaryWeaponClassID( classId );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+static bool IsSecondaryWeaponClassID( WeaponClassType classId )
+{
+	return ( classId == WEAPONCLASS_PISTOL );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Returns true if the weapon ID is for a secondary weapon
+ */
+static bool IsSecondaryWeaponID( WeaponIdType id )
+{
+	if ( id == WEAPON_SHIELDGUN )
+		return false;
+
+	const char *alias = WeaponIDToAlias( id );
+	if ( !alias )
+	{
+		return false;
+	}
+
+	WeaponClassType classId = AliasToWeaponClass( alias );
+	return IsSecondaryWeaponClassID( classId );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+static bool CurrentWeaponMatches( ClientWeaponIdType currentClientID, WeaponIdType weaponID, WeaponClassType classID )
+{
+	WeaponIdType currentID = ClientWeaponIDToGameWeaponID( currentClientID );
+
+	if ( weaponID != WEAPON_NONE && weaponID == currentID )
+		return true;
+
+	const char *alias = WeaponIDToAlias( currentID );
+	if ( !alias )
+		return false;
+
+	WeaponClassType currentClassID = AliasToWeaponClass( alias );
+	return ( currentClassID == classID && classID != WEAPONCLASS_NONE );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+static BuyPresetWeaponList CareerWeaponListForClass( WeaponClassType weaponClassID )
+{
+	BuyPresetWeaponList classWeapons;
 	switch ( weaponClassID )
 	{
 	case WEAPONCLASS_PISTOL:
-	{
-		WeaponIdType currentWeaponID = ClientWeaponIDToGameWeaponID( GetClientWeaponID( false ) );
-		if ( currentWeaponID != WEAPON_NONE )
-			weapons.push_back( BuyPresetWeapon( currentWeaponID ) );
-
-		if ( g_iTeamNumber == 2 )
 		{
-			weapons.push_back( BuyPresetWeapon( WEAPON_USP ) );
-			weapons.push_back( BuyPresetWeapon( WEAPON_GLOCK18 ) );
+			ClientWeaponIdType secondaryClientID = GetClientWeaponID( false );
+			WeaponIdType secondaryID = ClientWeaponIDToGameWeaponID( secondaryClientID );
+			if ( secondaryID != WEAPON_NONE )
+			{
+				classWeapons.push_back( BuyPresetWeapon( secondaryID ) );
+			}
+			if ( g_iTeamNumber == 2 )
+			{
+				classWeapons.push_back( BuyPresetWeapon( WEAPON_USP ) );
+				classWeapons.push_back( BuyPresetWeapon( WEAPON_GLOCK18 ) );
+			}
+			else
+			{
+				classWeapons.push_back( BuyPresetWeapon( WEAPON_GLOCK18 ) );
+				classWeapons.push_back( BuyPresetWeapon( WEAPON_USP ) );
+			}
+			classWeapons.push_back( BuyPresetWeapon( WEAPON_DEAGLE ) );
+			classWeapons.push_back( BuyPresetWeapon( WEAPON_ELITE ) );
+			classWeapons.push_back( BuyPresetWeapon( WEAPON_FIVESEVEN ) );
+			classWeapons.push_back( BuyPresetWeapon( WEAPON_P228 ) );
 		}
-		else
-		{
-			weapons.push_back( BuyPresetWeapon( WEAPON_GLOCK18 ) );
-			weapons.push_back( BuyPresetWeapon( WEAPON_USP ) );
-		}
-		weapons.push_back( BuyPresetWeapon( WEAPON_DEAGLE ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_ELITE ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_FIVESEVEN ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_P228 ) );
-		break;
-	}
-	case WEAPONCLASS_SUBMACHINEGUN:
-		weapons.push_back( BuyPresetWeapon( WEAPON_P90 ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_UMP45 ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_MP5N ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_TMP ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_MAC10 ) );
-		break;
-	case WEAPONCLASS_SHOTGUN:
-		weapons.push_back( BuyPresetWeapon( WEAPON_XM1014 ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_M3 ) );
-		break;
-	case WEAPONCLASS_MACHINEGUN:
-		weapons.push_back( BuyPresetWeapon( WEAPON_M249 ) );
-		break;
-	case WEAPONCLASS_RIFLE:
-		weapons.push_back( BuyPresetWeapon( WEAPON_SG552 ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_AUG ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_AK47 ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_M4A1 ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_GALIL ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_FAMAS ) );
 		break;
 	case WEAPONCLASS_SNIPERRIFLE:
-		weapons.push_back( BuyPresetWeapon( WEAPON_AWP ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_SG550 ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_G3SG1 ) );
-		weapons.push_back( BuyPresetWeapon( WEAPON_SCOUT ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_AWP ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_SG550 ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_G3SG1 ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_SCOUT ) );
 		break;
-	default:
+	case WEAPONCLASS_SHOTGUN:
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_XM1014 ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_M3 ) );
+		break;
+	case WEAPONCLASS_SUBMACHINEGUN:
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_P90 ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_UMP45 ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_MP5N ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_TMP ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_MAC10 ) );
+		break;
+	case WEAPONCLASS_MACHINEGUN:
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_M249 ) );
+		break;
+	case WEAPONCLASS_RIFLE:
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_SG552 ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_AUG ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_AK47 ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_M4A1 ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_GALIL ) );
+		classWeapons.push_back( BuyPresetWeapon( WEAPON_FAMAS ) );
 		break;
 	}
 
-	return weapons;
+	return classWeapons;
 }
 
-static std::vector<BuyPresetWeapon> CareerWeaponListOrganized(
-	const std::vector<BuyPresetWeapon>& weapons, const std::vector<BuyPresetWeapon>& source )
+//--------------------------------------------------------------------------------------------------------------
+static BuyPresetWeaponList CareerWeaponListOrganized( const BuyPresetWeaponList &careerSource, const BuyPresetWeaponList &source )
 {
-	std::vector<BuyPresetWeapon> result = weapons;
+	BuyPresetWeaponList classWeapons = careerSource;
 
-	for ( int sourceIndex = (int)source.size() - 1; sourceIndex >= 0; --sourceIndex )
+	int sourceIndex;
+	for ( sourceIndex = (int)source.size() - 1; sourceIndex >= 0; --sourceIndex )
 	{
-		for ( unsigned int weaponIndex = 1; weaponIndex < result.size(); ++weaponIndex )
+		for ( int classIndex = 1; classIndex < (int)classWeapons.size(); ++classIndex )
 		{
-			if ( source[sourceIndex].GetWeaponID() == result[weaponIndex].GetWeaponID() )
+			if ( source[sourceIndex].GetWeaponID() == classWeapons[classIndex].GetWeaponID() )
 			{
-				result.insert( result.begin(), source[sourceIndex] );
-				result.erase( result.begin() + weaponIndex + 1 );
+				classWeapons.insert( classWeapons.begin(), source[sourceIndex] );
+				classWeapons.erase( classWeapons.begin() + classIndex + 1 );
 				break;
 			}
 		}
 	}
 
-	for ( unsigned int sourceIndex = 0; sourceIndex < source.size(); ++sourceIndex )
+	for ( sourceIndex = 0; sourceIndex < (int)source.size(); ++sourceIndex )
 	{
 		bool found = false;
-		for ( unsigned int weaponIndex = 0; weaponIndex < result.size(); ++weaponIndex )
+		for ( int classIndex = 0; classIndex < (int)classWeapons.size(); ++classIndex )
 		{
-			if ( source[sourceIndex].GetWeaponID() == result[weaponIndex].GetWeaponID() )
+			if ( source[sourceIndex].GetWeaponID() == classWeapons[classIndex].GetWeaponID() )
 			{
 				found = true;
 				break;
 			}
 		}
 		if ( !found )
-			result.push_back( source[sourceIndex] );
-	}
-
-	if ( IsPresetCareerDebuggingEnabled() )
-		gEngfuncs.Con_DPrintf( "CareerWeaponListWithClass() - weapons are:\n" );
-	for ( unsigned int i = 0; i < result.size(); ++i )
-	{
-		if ( IsPresetCareerDebuggingEnabled() )
 		{
-			gEngfuncs.Con_DPrintf( "\t%s + %d%s clips\n", WeaponIDToAlias( result[i].GetWeaponID() ),
-				result[i].GetAmmoAmount(), result[i].GetFillAmmo() ? "+" : "" );
+			classWeapons.push_back( source[sourceIndex] );
 		}
 	}
 
-	return result;
+	if ( IsPresetCareerDebuggingEnabled() ) gEngfuncs.Con_DPrintf( "CareerWeaponListWithClass() - weapons are:\n" );
+	int i;
+	for ( i = 0; i < (int)classWeapons.size(); ++i )
+	{
+		if ( IsPresetCareerDebuggingEnabled() ) gEngfuncs.Con_DPrintf( "\t%s + %d%s clips\n",
+			WeaponIDToAlias( classWeapons[i].GetWeaponID() ),
+			classWeapons[i].GetAmmoAmount(),
+			( classWeapons[i].GetFillAmmo() ) ? "+" : "" );
+	}
+
+	return classWeapons;
 }
 
-std::vector<BuyPresetWeapon> CareerWeaponList( const std::vector<BuyPresetWeapon>& source,
-	bool isPrimary, ClientWeaponIdType currentClientID )
+//--------------------------------------------------------------------------------------------------------------
+BuyPresetWeaponList CareerWeaponList( const BuyPresetWeaponList &source, bool isPrimary, ClientWeaponIdType currentClientID )
 {
 	if ( !g_pCareerUI->IsPlayingMatch() )
 		return source;
 
-	ITaskVec* tasks = g_pCareerUI->GetCurrentTaskVec();
-	if ( !tasks )
+	ITaskVec *tv = g_pCareerUI->GetCurrentTaskVec();
+	if ( !tv )
 		return source;
 
-	ITaskVec pendingTasks;
-	for ( ITaskVecIt it = tasks->begin(); it != tasks->end(); ++it )
+	ITaskVec taskVector;
+	ITaskVecIt it;
+	for ( it = tv->begin(); it != tv->end(); ++it )
 	{
-		ICareerTask* task = *it;
-		const char* alias = task->GetWeaponName();
-		WeaponIdType weaponID = AliasToWeaponID( alias );
-		WeaponClassType weaponClassID = AliasToWeaponClass( alias );
+		ICareerTask *task = *it;
+		const char *weaponName = task->GetWeaponName();
+		WeaponIdType weaponID = AliasToWeaponID( weaponName );
+		WeaponClassType weaponClassID = AliasToWeaponClass( weaponName );
 		if ( weaponID != WEAPON_NONE )
+		{
 			weaponClassID = WEAPONCLASS_NONE;
-
-		bool isWeaponID = false;
-		bool isWeaponClassID;
-		if ( isPrimary )
-		{
-			if ( weaponID == WEAPON_SHIELDGUN )
-				isWeaponID = true;
-			else
-			{
-				const char* weaponAlias = WeaponIDToAlias( weaponID );
-				if ( weaponAlias )
-				{
-					WeaponClassType weaponClass = AliasToWeaponClass( weaponAlias );
-					isWeaponID = weaponClass >= WEAPONCLASS_SUBMACHINEGUN
-						&& weaponClass <= WEAPONCLASS_SNIPERRIFLE;
-				}
-			}
-			isWeaponClassID = weaponClassID >= WEAPONCLASS_SUBMACHINEGUN
-				&& weaponClassID <= WEAPONCLASS_SNIPERRIFLE;
 		}
-		else
-		{
-			if ( weaponID != WEAPON_SHIELDGUN )
-			{
-				const char* weaponAlias = WeaponIDToAlias( weaponID );
-				if ( weaponAlias )
-					isWeaponID = AliasToWeaponClass( weaponAlias ) == WEAPONCLASS_PISTOL;
-			}
-			isWeaponClassID = weaponClassID == WEAPONCLASS_PISTOL;
-		}
-
-		if ( task->IsComplete() || ( !isWeaponID && !isWeaponClassID ) )
+		bool isWeaponID = ( isPrimary ) ? IsPrimaryWeaponID( weaponID ) : IsSecondaryWeaponID( weaponID );
+		bool isWeaponClassID = ( isPrimary ) ? IsPrimaryWeaponClassID( weaponClassID ) : IsSecondaryWeaponClassID( weaponClassID );
+		if ( task->IsComplete() )
+			continue;
+		if ( !isWeaponClassID && !isWeaponID )
 			continue;
 
-		WeaponIdType currentWeaponID = ClientWeaponIDToGameWeaponID( currentClientID );
-		bool isCurrentWeapon = weaponID != WEAPON_NONE && weaponID == currentWeaponID;
-		if ( !isCurrentWeapon )
+		if ( CurrentWeaponMatches( currentClientID, weaponID, weaponClassID ) )
 		{
-			const char* currentAlias = WeaponIDToAlias( currentWeaponID );
-			if ( !currentAlias || AliasToWeaponClass( currentAlias ) != weaponClassID
-				|| weaponClassID == WEAPONCLASS_NONE )
+			if ( isWeaponClassID )
 			{
-				pendingTasks.push_back( task );
-				continue;
+				return CareerWeaponListOrganized( CareerWeaponListForClass( weaponClassID ), source );
 			}
-			isCurrentWeapon = weaponID != WEAPON_NONE;
-		}
 
-		if ( isWeaponClassID )
-		{
-			std::vector<BuyPresetWeapon> classWeapons = CareerWeaponListForClass( weaponClassID );
-			return CareerWeaponListOrganized( classWeapons, source );
+			BuyPresetWeaponList weapons = source;
+			weapons.insert( weapons.begin(), BuyPresetWeapon( weaponID ) );
+			return weapons;
 		}
-
-		std::vector<BuyPresetWeapon> result = source;
-		BuyPresetWeapon weapon( weaponID );
-		weapon.SetAmmoAmount( isCurrentWeapon ? 1 : 0 );
-		result.insert( result.begin(), weapon );
-		return result;
+		taskVector.push_back( task );
 	}
 
-	std::vector<BuyPresetWeapon> weapons;
-	for ( ITaskVecIt it = pendingTasks.begin(); it != pendingTasks.end(); ++it )
+	BuyPresetWeaponList weapons;
+	for ( it = taskVector.begin(); it != taskVector.end(); ++it )
 	{
-		const char* alias = ( *it )->GetWeaponName();
-		WeaponIdType weaponID = AliasToWeaponID( alias );
-		WeaponClassType weaponClassID = AliasToWeaponClass( alias );
+		ICareerTask *task = *it;
+		const char *weaponName = task->GetWeaponName();
+		WeaponIdType weaponID = AliasToWeaponID( weaponName );
+		WeaponClassType weaponClassID = AliasToWeaponClass( weaponName );
 		if ( weaponID != WEAPON_NONE )
+		{
 			weapons.push_back( BuyPresetWeapon( weaponID ) );
+		}
 		else if ( weaponClassID != WEAPONCLASS_NONE )
 		{
-			std::vector<BuyPresetWeapon> classWeapons = CareerWeaponListForClass( weaponClassID );
-			for ( unsigned int i = 0; i < classWeapons.size(); ++i )
+			BuyPresetWeaponList classWeapons = CareerWeaponListForClass( weaponClassID );
+			for ( int i = 0; i < (int)classWeapons.size(); ++i )
+			{
 				weapons.push_back( classWeapons[i] );
+			}
 		}
 	}
 
 	return CareerWeaponListOrganized( weapons, source );
 }
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Fills the ammo array with the ammo currently owned by the local player
+ */
+void FillClientAmmo( int *ammo )
+{
+	int i;
+	for ( i = 0; i < AMMO_MAX_TYPES; ++i )
+	{
+		ammo[i] = 0;
+	}
+
+	for ( i = 0; i <= ID_MAX; ++i )
+	{
+		WeaponIdType gameWeaponID = ClientWeaponIDToGameWeaponID( (ClientWeaponIdType)i );
+		if ( gameWeaponID == WEAPON_NONE )
+			continue;
+
+		const WeaponInfoStruct *info = GetWeaponInfo( gameWeaponID );
+		int clientAmmoType = gWR.GetWeapon( i )->iAmmoType;
+		int clientAmmoCount = gWR.CountAmmo( clientAmmoType );
+		if ( clientAmmoCount > 0 && info )
+		{
+			ammo[info->ammoType] = max( ammo[info->ammoType], clientAmmoCount );
+		}
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+ClientWeaponIdType GetClientWeaponID( bool primary )
+{
+	int i;
+	for ( i = 0; i <= ID_MAX; ++i )
+	{
+		int iSlot = gWR.GetWeapon( i )->iSlot;
+		int iSlotPos = gWR.GetWeapon( i )->iSlotPos;
+		WEAPON *pWeapon = gWR.GetWeaponSlot( iSlot, iSlotPos );
+		if ( pWeapon )
+		{
+			if ( primary )
+			{
+				switch ( i )
+				{
+				case ID_SHIELD:
+				case ID_SCOUT:
+				case ID_XM1014:
+				case ID_MAC10:
+				case ID_AUG:
+				case ID_UMP45:
+				case ID_SG550:
+				case ID_GALIL:
+				case ID_FAMAS:
+				case ID_AWP:
+				case ID_MP5N:
+				case ID_M249:
+				case ID_M3:
+				case ID_M4A1:
+				case ID_TMP:
+				case ID_G3SG1:
+				case ID_SG552:
+				case ID_AK47:
+				case ID_P90:
+					return (ClientWeaponIdType)i;
+				}
+			}
+			else
+			{
+				switch ( i )
+				{
+				case ID_P228:
+				case ID_ELITES:
+				case ID_FIVESEVEN:
+				case ID_USP:
+				case ID_GLOCK18:
+				case ID_DEAGLE:
+					return (ClientWeaponIdType)i;
+				}
+			}
+		}
+	}
+	return ID_NONE;
+}
+
+//--------------------------------------------------------------------------------------------------------------

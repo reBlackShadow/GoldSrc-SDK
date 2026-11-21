@@ -1,55 +1,100 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose:
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #pragma warning( push )
 #pragma warning( disable: 4100 )
 #include "cs_bot.h"
 #pragma warning( pop )
 #include "bot_profile.h"
 
-void InvestigateNoiseState::AttendCurrentNoise( CCSBot *bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Move towards currently heard noise
+ */
+void InvestigateNoiseState::AttendCurrentNoise( CCSBot *me )
 {
-	if ( bot->m_noiseTimestamp <= 0 || gpGlobals->time - bot->m_noiseTimestamp < bot->GetProfile()->GetReactionTime() )
+	if ( me->m_noiseTimestamp <= 0 || gpGlobals->time - me->m_noiseTimestamp < me->GetProfile()->GetReactionTime() )
 		return;
-	m_noisePosition = bot->m_noisePosition;
-	if ( bot->IsWellPastSafe() && bot->HasNotSeenEnemyForLongTime() && bot->m_noisePriority != PRIORITY_HIGH )
-		bot->GetChatter()->HeardNoise( bot->m_noiseTimestamp > 0 ? &bot->m_noisePosition : NULL );
-	bot->PrintIfWatched( "Attending to noise...\n" );
-	bot->ComputePath( bot->m_noiseArea, &m_noisePosition, SAFEST_ROUTE );
-	bot->m_noiseTimestamp = 0;
+
+	// remember where the noise we heard was
+	m_checkNoisePosition = me->m_noisePosition;
+
+	// tell our teammates (unless the noise is obvious, like gunfire)
+	if ( me->IsWellPastSafe() && me->HasNotSeenEnemyForLongTime() && me->m_noisePriority != PRIORITY_HIGH )
+		me->GetChatter()->HeardNoise( me->m_noiseTimestamp > 0 ? &me->m_noisePosition : NULL );
+
+	// figure out how to get to the noise
+	me->PrintIfWatched( "Attending to noise...\n" );
+	me->ComputePath( me->m_noiseArea, &m_checkNoisePosition, SAFEST_ROUTE );
+
+	// consume the noise
+	me->m_noiseTimestamp = 0;
 }
 
-void InvestigateNoiseState::OnEnter( CCSBot *bot )
+//--------------------------------------------------------------------------------------------------------------
+void InvestigateNoiseState::OnEnter( CCSBot *me )
 {
-	AttendCurrentNoise( bot );
+	AttendCurrentNoise( me );
 }
 
-void InvestigateNoiseState::OnExit( CCSBot *bot )
-{
-	bot->Run();
-}
-
-void InvestigateNoiseState::OnUpdate( CCSBot *bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * @todo Use TravelDistance instead of distance...
+ */
+void InvestigateNoiseState::OnUpdate( CCSBot *me )
 {
 	float newRange;
-	if ( bot->ShouldInvestigateNoise( &newRange ) &&
-		(m_noisePosition - bot->pev->origin).LengthSquared() > (newRange + 100.0f) * (newRange + 100.0f) )
-		AttendCurrentNoise( bot );
-	if ( bot->m_pathLength )
+	if ( me->ShouldInvestigateNoise( &newRange ) &&
+		(m_checkNoisePosition - me->pev->origin).LengthSquared() > (newRange + 100.0f) * (newRange + 100.0f) )
 	{
-		bot->UpdateLookAround( false );
-		float range = (m_noisePosition - bot->pev->origin).Length();
-		if ( (!bot->IsUsingKnife() && (range >= 1500 || bot->GetFriendsRemaining() > 2)) || bot->IsHurrying() )
-			bot->Run();
-		else
-			bot->Walk();
-		if ( range < 200 && bot->IsLookingAtPosition( &m_noisePosition, 20 ) && bot->IsVisible( &m_noisePosition, false ) )
-		{
-			bot->PrintIfWatched( "Noise location is clear.\n" );
-			bot->Idle();
-			return;
-		}
-		if ( bot->UpdatePathMovement( true ) == 0 )
-			return;
+		// new sound is closer
+		AttendCurrentNoise( me );
 	}
-	bot->Idle();
+
+	// if the pathfind fails, give up
+	if ( !me->m_pathLength )
+	{
+		me->Idle();
+		return;
+	}
+
+	// look around
+	me->UpdateLookAround( false );
+
+	float range = (m_checkNoisePosition - me->pev->origin).Length();
+	if ( (!me->IsUsingKnife() && (range >= 1500 || me->GetFriendsRemaining() > 2)) || me->IsHurrying() )
+		me->Run();
+	else
+		me->Walk();
+
+	// if we can see the noise position and we're close enough to it and looking at it,
+	// we don't need to actually move there (it's checked enough)
+	if ( range < 200 && me->IsLookingAtPosition( &m_checkNoisePosition, 20 ) && me->IsVisible( &m_checkNoisePosition, false ) )
+	{
+		// can see noise position
+		me->PrintIfWatched( "Noise location is clear.\n" );
+		me->Idle();
+		return;
+	}
+
+	// move towards noise
+	if ( me->UpdatePathMovement() != CCSBot::PROGRESSING )
+	{
+		me->Idle();
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void InvestigateNoiseState::OnExit( CCSBot *me )
+{
+	// reset to run mode in case we were sneaking about
+	me->Run();
 }
 
 const char *InvestigateNoiseState::GetName() const

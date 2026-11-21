@@ -4,31 +4,32 @@
 #if defined( _MSC_VER )
 #pragma warning( suppress : 26495 )
 #endif
-CBaseTutorState::CBaseTutorState()
+CBaseTutorStateSystem::CBaseTutorStateSystem( void )
 {
 }
 
-CBaseTutorState::~CBaseTutorState()
+CBaseTutorStateSystem::~CBaseTutorStateSystem( void )
 {
 }
 
-int CBaseTutorState::GetType()
+int CBaseTutorStateSystem::GetCurrentStateType( void )
 {
-	return m_type;
+	return m_currentState != NULL ? m_currentState->GetType() : 0;
 }
+
 
 #if defined( _MSC_VER )
 #pragma warning( suppress : 26495 )
 #endif
-CBaseTutorStateSystem::CBaseTutorStateSystem()
+CBaseTutorState::CBaseTutorState( void )
 {
 }
 
-CBaseTutorStateSystem::~CBaseTutorStateSystem()
+CBaseTutorState::~CBaseTutorState( void )
 {
 }
 
-int CBaseTutorStateSystem::GetCurrentStateType()
+int CBaseTutorState::GetType( void )
 {
-	return m_currentState != NULL ? m_currentState->GetType() : 0;
+	return m_type;
 }

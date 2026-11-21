@@ -854,6 +854,7 @@ void CHalfLifeMultiplay::CheckMapConditions()
 	}
 	m_bMapHasRescueZone = UTIL_FindEntityByClassname( NULL, "func_hostage_rescue" ) != NULL;
 	m_bMapHasBuyZone = UTIL_FindEntityByClassname( NULL, "func_buyzone" ) != NULL;
+	// GOOSEMAN : See if this map has func_escapezone entities
 	m_bMapHasEscapeZone = UTIL_FindEntityByClassname( NULL, "func_escapezone" ) != NULL;
 	m_iMapHasVIPSafetyZone = UTIL_FindEntityByClassname( NULL, "func_vip_safetyzone" ) ? 1 : 2;
 }
@@ -1642,7 +1643,7 @@ void CHalfLifeMultiplay::ProcessMapVote( CBasePlayer* pPlayer, int vote )
 
 bool CHalfLifeMultiplay::HasRoundTimeExpired()
 {
-	if ( m_iRoundTimeSecs - gpGlobals->time + m_fRoundCount > 0 || m_iRoundWinStatus )
+	if ( TimeRemaining() > 0 || m_iRoundWinStatus )
 		return false;
 	if ( m_bMapHasBombTarget )
 	{
@@ -2069,6 +2070,7 @@ void CHalfLifeMultiplay::RestartRound()
 	}
 	m_bMapHasRescueZone = UTIL_FindEntityByClassname( NULL, "func_hostage_rescue" ) != NULL;
 	m_bMapHasBuyZone = UTIL_FindEntityByClassname( NULL, "func_buyzone" ) != NULL;
+	// GOOSEMAN : See if this map has func_escapezone entities
 	if ( UTIL_FindEntityByClassname( NULL, "func_escapezone" ) )
 	{
 		m_iNumEscapers = 0;
@@ -2178,7 +2180,13 @@ void CHalfLifeMultiplay::RestartRound()
 				pPlayer->DropPlayerItem( "weapon_c4" );
 			pPlayer->RoundRespawn();
 		}
+
+		// Gooseman : The following code fixes the HUD icon bug
+		// by removing the C4 and DEFUSER icons from the HUD regardless
+		// for EVERY player (regardless of what team they're on)
 	}
+
+	// Respawn entities (glass, doors, etc..)
 	CleanUpMap();
 	if ( m_bMapHasBombTarget )
 		GiveC4();
@@ -2643,7 +2651,7 @@ void CHalfLifeMultiplay::Think()
 	}
 	if ( IsFreezePeriod() )
 	{
-		if ( m_iRoundTimeSecs - gpGlobals->time + m_fRoundCount <= 0 )
+		if ( TimeRemaining() <= 0 )
 		{
 			UTIL_LogPrintf( "World triggered \"Round_Start\"\n" );
 			m_bFreezePeriod = FALSE;

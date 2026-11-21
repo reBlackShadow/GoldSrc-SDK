@@ -31,50 +31,50 @@ enum TutorStateType
 class CCSTutorStateSystem : public CBaseTutorStateSystem
 {
 public:
-	CCSTutorStateSystem();
-	~CCSTutorStateSystem() override;
-	bool UpdateState( GameEventType event, CBaseEntity* entity, CBaseEntity* other ) override;
-	char* GetCurrentStateString() override;
+	CCSTutorStateSystem( void );
+	virtual ~CCSTutorStateSystem( void );
+	virtual bool UpdateState( GameEventType event, CBaseEntity *entity, CBaseEntity *other );
+	virtual char *GetCurrentStateString( void );
 
 protected:
-	CBaseTutorState* ConstructNewState( int stateType ) override;
+	virtual CBaseTutorState *ConstructNewState( int stateType );
 };
 
 class CCSTutorUndefinedState : public CBaseTutorState
 {
 public:
-	CCSTutorUndefinedState();
-	~CCSTutorUndefinedState() override;
-	int CheckForStateTransition( GameEventType event, CBaseEntity* entity, CBaseEntity* other ) override;
-	char* GetStateString() override;
+	CCSTutorUndefinedState( void );
+	virtual ~CCSTutorUndefinedState( void );
+	virtual int CheckForStateTransition( GameEventType event, CBaseEntity *entity, CBaseEntity *other );
+	virtual char *GetStateString( void );
 
 private:
-	int HandlePlayerSpawned( CBaseEntity* entity, CBaseEntity* other );
+	int HandlePlayerSpawned( CBaseEntity *entity, CBaseEntity *other );
 };
 
 class CCSTutorWaitingForStartState : public CBaseTutorState
 {
 public:
-	CCSTutorWaitingForStartState();
-	~CCSTutorWaitingForStartState() override;
-	int CheckForStateTransition( GameEventType event, CBaseEntity* entity, CBaseEntity* other ) override;
-	char* GetStateString() override;
+	CCSTutorWaitingForStartState( void );
+	virtual ~CCSTutorWaitingForStartState( void );
+	virtual int CheckForStateTransition( GameEventType event, CBaseEntity *entity, CBaseEntity *other );
+	virtual char *GetStateString( void );
 
 private:
-	int HandlePlayerSpawned( CBaseEntity* entity, CBaseEntity* other );
-	int HandleBuyTimeStart( CBaseEntity* entity, CBaseEntity* other );
+	int HandlePlayerSpawned( CBaseEntity *entity, CBaseEntity *other );
+	int HandleBuyTimeStart( CBaseEntity *entity, CBaseEntity *other );
 };
 
 class CCSTutorBuyMenuState : public CBaseTutorState
 {
 public:
-	CCSTutorBuyMenuState();
-	~CCSTutorBuyMenuState() override;
-	int CheckForStateTransition( GameEventType event, CBaseEntity* entity, CBaseEntity* other ) override;
-	char* GetStateString() override;
+	CCSTutorBuyMenuState( void );
+	virtual ~CCSTutorBuyMenuState( void );
+	virtual int CheckForStateTransition( GameEventType event, CBaseEntity *entity, CBaseEntity *other );
+	virtual char *GetStateString( void );
 
 private:
-	int HandleRoundStart( CBaseEntity* entity, CBaseEntity* other );
+	int HandleRoundStart( CBaseEntity *entity, CBaseEntity *other );
 };
 
 #endif

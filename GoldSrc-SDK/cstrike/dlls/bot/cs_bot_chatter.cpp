@@ -1,3 +1,12 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose: 
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
@@ -12,41 +21,276 @@
 extern char *MP_COM_Parse( char *data );
 extern char *MP_COM_GetToken( void );
 
-BotPhraseManager *TheBotPhrases = NULL;
-IntervalTimer BotChatterInterface::m_radioSilenceInterval[2];
-CountdownTimer BotChatterInterface::m_encourageTimer;
-
 namespace
 {
-	const CountCriteria ANY_COUNT = 0xFFFF;
-	const CountCriteria MANY_ENEMIES = 4;
+	const CountCriteria UNDEFINED_COUNT = 0xFFFF;
+	const CountCriteria COUNT_MANY = 4;
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * @todo Fix this
+ */
+const Vector *GetRandomSpotAtPlace( Place place )
+{
+	int count = 0;
+	for ( NavAreaList::const_iterator it = TheNavAreaList.begin(); it != TheNavAreaList.end(); ++it )
+	{
+		if ( (*it)->GetPlace() == place )
+			++count;
+	}
+	if ( count )
+	{
+		int selection = RANDOM_LONG( 0, count - 1 );
+		for ( NavAreaList::const_iterator it = TheNavAreaList.begin(); it != TheNavAreaList.end(); ++it )
+		{
+			if ( (*it)->GetPlace() == place && selection == 0 )
+				return (*it)->GetCenter();
+		}
+	}
+	return NULL;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Transmit meme to other bots
+ */
+void BotMeme::Transmit( CCSBot *sender ) const
+{
+	for ( int i = 1; i <= gpGlobals->maxClients; ++i )
+	{
+		CBasePlayer *player = static_cast<CBasePlayer *>(UTIL_PlayerByIndex( i ));
+
+		if ( player == NULL )
+			continue;
+
+		if ( FNullEnt( player->pev ) )
+			continue;
+
+		if ( STRING( player->pev->netname )[0] == '\0' )
+			continue;
+
+		// skip self
+		if ( player == sender )
+			continue;
+
+		// ignore dead humans
+		if ( !player->IsBot() && !player->IsAlive() )
+			continue;
+
+		// ignore enemies, since we can't hear them talk
+		if ( player->m_iTeam != sender->m_iTeam )
+			continue;
+
+		// if not a bot, fail the test
+		if ( !player->IsBot() )
+			continue;
+
+		// allow bot to interpret our meme
+		Interpret( sender, static_cast<CCSBot *>(player) );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * A teammate called for help - respond
+ */
+void BotHelpMeme::Interpret( CCSBot *sender, CCSBot *receiver ) const
+{
+	const float maxHelpRange = 3000.0f;		// 2000
+	receiver->RespondToHelpRequest( sender, m_place, maxHelpRange );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * A teammate reported information about a bombsite
+ */
+void BotBombsiteStatusMeme::Interpret( CCSBot *, CCSBot *receiver ) const
+{
+	// remember this bombsite's status
+	if ( m_status == 0 )
+		receiver->GetGameState()->ClearBombsite( m_zoneIndex );
+	else
+		receiver->GetGameState()->MarkBombsiteAsPlanted( m_zoneIndex );
+
+	// if we were heading to the just-cleared bombsite, pick another one to search
+	// if our target bombsite wasn't cleared, will will continue going to it,
+	// because GetNextBombsiteToSearch() will return the same zone (since its not cleared)
+	// if the bomb was planted, we will head to that bombsite
+	if ( receiver->GetTask() == CCSBot::FIND_TICKING_BOMB )
+	{
+		receiver->Idle();
+		receiver->GetChatter()->Affirmative();
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * A teammate reported information about the bomb
+ */
+void BotBombStatusMeme::Interpret( CCSBot *sender, CCSBot *receiver ) const
+{
+	// update our gamestate based on teammate's report
+	if ( m_state == CSGameState::LOOSE )
+	{
+		receiver->GetGameState()->UpdateLooseBomb( &m_pos );
+		if ( receiver->GetTask() == CCSBot::GUARD_BOMB_ZONE )
+		{
+			receiver->Idle();
+			receiver->GetChatter()->Affirmative();
+		}
+	}
+	else if ( m_state == CSGameState::MOVING )
+	{
+		receiver->GetGameState()->UpdateBomber( &m_pos );
+		// if we are hunting and see no enemies, respond
+		if ( !receiver->IsRogue() && receiver->IsHunting() &&
+			receiver->GetNearbyEnemyCount() == 0 )
+			receiver->RespondToHelpRequest( sender, TheNavAreaGrid.GetPlace( &m_pos ), -1.0f );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * A teammate has asked that we follow him
+ */
+void BotFollowMeme::Interpret( CCSBot *sender, CCSBot *receiver ) const
+{
+	if ( receiver->IsRogue() )
+		return;
+
+	// if we're busy, ignore
+	if ( receiver->IsBusy() )
+		return;
+
+	// if we are too far away, ignore
+	// compute actual travel distance
+	PathCost cost( receiver );
+	CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &sender->pev->origin );
+	float travelDistance = NavAreaTravelDistance( receiver->GetLastKnownArea(), area, cost );
+	if ( travelDistance >= 0.0f && travelDistance <= 1000.0f )
+	{
+		// begin following
+		receiver->Follow( sender );
+
+		// acknowledge
+		receiver->GetChatter()->Say( "CoveringFriend" );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * A teammate has asked us to defend a place
+ */
+void BotDefendHereMeme::Interpret( CCSBot *, CCSBot *receiver ) const
+{
+	if ( receiver->IsRogue() )
+		return;
+
+	// if we're busy, ignore
+	if ( receiver->IsBusy() )
+		return;
+
+	Place place = TheNavAreaGrid.GetPlace( &m_pos );
+	const Vector *spot = NULL;
+	if ( place )
+		spot = FindRandomHidingSpot( receiver, place, receiver->IsSniper() );
+	if ( spot )
+	{
+		receiver->SetTask( CCSBot::HOLD_POSITION );
+		receiver->Hide( spot, -1.0f, false );
+	}
+	else
+	{
+		// hide nearby
+		receiver->SetTask( CCSBot::HOLD_POSITION );
+		CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &m_pos );
+		receiver->Hide( area, -1.0f, 750.0f, false );
+
+		// acknowledge
+		receiver->GetChatter()->Say( "Affirmative" );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * A teammate has asked where the bomb is planted
+ */
+void BotWhereBombMeme::Interpret( CCSBot *, CCSBot *receiver ) const
+{
+	int zone = receiver->GetGameState()->GetPlantedBombsite();
+	if ( zone != CSGameState::UNKNOWN )
+		receiver->GetChatter()->FoundPlantedBomb( zone );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * A teammate has asked us to report in
+ */
+void BotRequestReportMeme::Interpret( CCSBot *, CCSBot *receiver ) const
+{
+	receiver->GetChatter()->ReportingIn();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * A teammate told us all the hostages are gone
+ */
+void BotAllHostagesGoneMeme::Interpret( CCSBot *, CCSBot *receiver ) const
+{
+	receiver->GetGameState()->AllHostagesGone();
+
+	// acknowledge
+	receiver->GetChatter()->Say( "Affirmative" );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * A teammate told us a CT is talking to a hostage
+ */
+void BotHostageBeingTakenMeme::Interpret( CCSBot *, CCSBot *receiver ) const
+{
+	receiver->GetGameState()->SetHostageTaken( true );
+
+	// if we're busy, ignore
+	if ( receiver->IsBusy() )
+		return;
+
+	receiver->Idle();
+
+	// acknowledge
+	receiver->GetChatter()->Say( "Affirmative" );
+}
+
+//--------------------------------------------------------------------------------------------------------------
 #if defined( _MSC_VER )
 #pragma warning( suppress : 26495 )
 #endif
 BotSpeakable::BotSpeakable( void )
 {
-	m_file = NULL;
+	m_phrase = NULL;
 }
 
+//--------------------------------------------------------------------------------------------------------------
 BotSpeakable::~BotSpeakable()
 {
-	delete [] m_file;
+	delete [] m_phrase;
 }
 
+//--------------------------------------------------------------------------------------------------------------
 BotPhrase::BotPhrase( unsigned int id, bool isPlace )
 {
 	m_id = id;
 	m_radioEvent = EVENT_INVALID;
 	m_isImportant = false;
 	m_placeCriteria = ANY_PLACE;
-	m_countCriteria = ANY_COUNT;
+	m_countCriteria = UNDEFINED_COUNT;
 	m_numVoiceBanks = 0;
 	m_isPlace = isPlace;
 	InitVoiceBank( 0 );
 }
 
+//--------------------------------------------------------------------------------------------------------------
 BotPhrase::~BotPhrase()
 {
 	for ( size_t bank = 0; bank < m_voiceBank.size(); ++bank )
@@ -58,9 +302,10 @@ BotPhrase::~BotPhrase()
 	}
 }
 
-void BotPhrase::InitVoiceBank( int voiceBank )
+//--------------------------------------------------------------------------------------------------------------
+void BotPhrase::InitVoiceBank( int bankIndex )
 {
-	while ( voiceBank >= m_numVoiceBanks )
+	while ( bankIndex >= m_numVoiceBanks )
 	{
 		m_count.push_back( 0 );
 		m_index.push_back( 0 );
@@ -69,6 +314,52 @@ void BotPhrase::InitVoiceBank( int voiceBank )
 	}
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return a random speakable - avoid repeating
+ */
+const char *BotPhrase::GetSpeakable( int bankIndex, float *duration ) const
+{
+	if ( bankIndex >= 0 && bankIndex < m_numVoiceBanks && m_count[bankIndex] != 0 )
+	{
+		// find phrase that meets the current criteria
+		int first = m_index[bankIndex];
+		do
+		{
+			const BotSpeakable *speakable = (*m_voiceBank[bankIndex])[m_index[bankIndex]++];
+			if ( m_index[bankIndex] >= m_count[bankIndex] )
+				m_index[bankIndex] = 0;
+
+			// check place criteria
+			// if this speakable has a place criteria, it must match to be used
+			// speakables with Place of ANY will match any place
+			// speakables with a specific Place will only be used if Place matches
+			// speakables with Place of UNDEFINED only match Place of UNDEFINED
+			if ( speakable->m_place != ANY_PLACE && speakable->m_place != m_placeCriteria )
+				continue;
+
+			// check count criteria
+			// if this speakable has a count criteria, it must match to be used
+			// if this speakable does not have a count criteria, we dont care what the count is set to
+			if ( speakable->m_count != UNDEFINED_COUNT && speakable->m_count != std::min( m_countCriteria, COUNT_MANY ) )
+				continue;
+
+			if ( duration )
+				*duration = speakable->m_duration;
+			return speakable->m_phrase;
+		}
+		while ( m_index[bankIndex] != first );
+	}
+
+	if ( duration )
+		*duration = 0.0f;
+	return NULL;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Randomly shuffle the speakable order
+ */
 void BotPhrase::Randomize( void )
 {
 	for ( size_t bank = 0; bank < m_voiceBank.size(); ++bank )
@@ -83,50 +374,45 @@ void BotPhrase::Randomize( void )
 	}
 }
 
-const char *BotPhrase::GetSpeakable( int voiceBank, float *duration ) const
-{
-	if ( voiceBank >= 0 && voiceBank < m_numVoiceBanks && m_count[voiceBank] != 0 )
-	{
-		int first = m_index[voiceBank];
-		do
-		{
-			const BotSpeakable *speakable = (*m_voiceBank[voiceBank])[m_index[voiceBank]++];
-			if ( m_index[voiceBank] >= m_count[voiceBank] )
-				m_index[voiceBank] = 0;
+//--------------------------------------------------------------------------------------------------------------
+BotPhraseManager *TheBotPhrases = NULL;
 
-			if ( speakable->m_place != ANY_PLACE && speakable->m_place != m_placeCriteria )
-				continue;
-			if ( speakable->m_count != ANY_COUNT && speakable->m_count != std::min( m_countCriteria, MANY_ENEMIES ) )
-				continue;
-
-			if ( duration )
-				*duration = speakable->m_duration;
-			return speakable->m_file;
-		}
-		while ( m_index[voiceBank] != first );
-	}
-
-	if ( duration )
-		*duration = 0.0f;
-	return NULL;
-}
-
+//--------------------------------------------------------------------------------------------------------------
 BotPhraseManager::BotPhraseManager( void )
 {
 	m_placeCount = 0;
 }
 
-BotPhraseManager::~BotPhraseManager()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Invoked when map changes
+ */
+void BotPhraseManager::OnMapChange( void )
 {
-	for ( BotPhraseList::iterator it = m_list.begin(); it != m_list.end(); ++it )
-		delete *it;
-	for ( BotPhraseList::iterator it = m_placeList.begin(); it != m_placeList.end(); ++it )
-		delete *it;
-	m_list.clear();
-	m_placeList.clear();
+	m_placeCount = 0;
 }
 
-bool BotPhraseManager::Initialize( const char *filename, int voiceBank )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Invoked when the round resets
+ */
+void BotPhraseManager::OnRoundRestart( void )
+{
+	// effectively reset all interval timers
+	m_placeCount = 0;
+
+	// shuffle all the speakables
+	for ( BotPhraseList::iterator it = m_placeList.begin(); it != m_placeList.end(); ++it )
+		(*it)->Randomize();
+	for ( BotPhraseList::iterator it = m_list.begin(); it != m_list.end(); ++it )
+		(*it)->Randomize();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Initialize phrase system from database file
+ */
+bool BotPhraseManager::Initialize( const char *filename, int bankIndex )
 {
 	int length;
 	char *file = reinterpret_cast<char *>(g_engfuncs.pfnLoadFileForMe( const_cast<char *>(filename), &length ));
@@ -161,12 +447,14 @@ bool BotPhraseManager::Initialize( const char *filename, int voiceBank )
 		if ( !isPlace && stricmp( token, "Chatter" ) != 0 )
 			continue;
 
+		// encountered a new phrase collection
 		BotPhrase *phrase;
-		if ( voiceBank == 0 )
+		if ( bankIndex == 0 )
 			phrase = new BotPhrase( nextID++, isPlace );
 		else
 			phrase = NULL;
 
+		// get name of this phrase
 		data = MP_COM_Parse( data );
 		if ( data == NULL )
 		{
@@ -175,7 +463,7 @@ bool BotPhraseManager::Initialize( const char *filename, int voiceBank )
 			return false;
 		}
 		token = MP_COM_GetToken();
-		if ( voiceBank != 0 )
+		if ( bankIndex != 0 )
 		{
 			phrase = const_cast<BotPhrase *>(isPlace ? GetPlace( token ) : GetPhrase( token ));
 			if ( phrase == NULL )
@@ -194,13 +482,16 @@ bool BotPhraseManager::Initialize( const char *filename, int voiceBank )
 				phrase->m_name[0] = '\0';
 		}
 
-		phrase->InitVoiceBank( voiceBank );
+		phrase->InitVoiceBank( bankIndex );
 		PlaceCriteria place = ANY_PLACE;
-		CountCriteria count = ANY_COUNT;
+		CountCriteria count = UNDEFINED_COUNT;
 		GameEventType radioEvent = EVENT_INVALID;
 		bool isImportant = false;
+
+		// read attributes of this phrase
 		for (;;)
 		{
+			// get next token
 			data = MP_COM_Parse( data );
 			if ( data == NULL )
 			{
@@ -214,8 +505,12 @@ bool BotPhraseManager::Initialize( const char *filename, int voiceBank )
 				g_engfuncs.pfnFreeFile( file );
 				return false;
 			}
+
+			// check for End delimiter
 			if ( stricmp( token, "End" ) == 0 )
 				break;
+
+			// check for "important" flag
 			if ( stricmp( token, "Important" ) == 0 )
 			{
 				isImportant = true;
@@ -249,7 +544,7 @@ bool BotPhraseManager::Initialize( const char *filename, int voiceBank )
 						place = TheBotPhrases->NameToID( token );
 				}
 				else if ( isCountCriterion )
-					count = stricmp( token, "Many" ) == 0 ? MANY_ENEMIES : atoi( token );
+					count = stricmp( token, "Many" ) == 0 ? COUNT_MANY : atoi( token );
 				else
 				{
 					radioEvent = NameToGameEvent( token );
@@ -263,6 +558,7 @@ bool BotPhraseManager::Initialize( const char *filename, int voiceBank )
 				continue;
 			}
 
+			// found a phrase - add it to the collection
 			BotSpeakable *speakable = new BotSpeakable;
 			char path[128];
 			const char *name = token;
@@ -271,28 +567,30 @@ bool BotPhraseManager::Initialize( const char *filename, int voiceBank )
 				snprintf( path, sizeof(path), "%s%s", baseDirectory, token );
 				name = path;
 			}
-			speakable->m_file = new char[name ? strlen( name ) + 1 : 1];
+			speakable->m_phrase = new char[name ? strlen( name ) + 1 : 1];
 			if ( name )
-				strcpy( speakable->m_file, name );
+				strcpy( speakable->m_phrase, name );
 			else
-				speakable->m_file[0] = '\0';
+				speakable->m_phrase[0] = '\0';
 			speakable->m_place = place;
 			speakable->m_count = count;
-			snprintf( path, sizeof(path), "sound\\%s", speakable->m_file );
+			snprintf( path, sizeof(path), "sound\\%s", speakable->m_phrase );
 			speakable->m_duration = static_cast<float>(g_engfuncs.pfnGetApproxWavePlayLen( path ) / 1000.0);
 			if ( speakable->m_duration <= 0.0f )
 			{
 				CONSOLE_ECHO( "Warning: Couldn't get duration of phrase '%s'\n", path );
 				speakable->m_duration = 1.0f;
 			}
-			phrase->m_voiceBank[voiceBank]->push_back( speakable );
-			++phrase->m_count[voiceBank];
+			phrase->m_voiceBank[bankIndex]->push_back( speakable );
+			++phrase->m_count[bankIndex];
 		}
-		if ( voiceBank == 0 )
+		if ( bankIndex == 0 )
 		{
 			phrase->m_radioEvent = radioEvent;
 			phrase->m_isImportant = isImportant;
 		}
+
+		// add phrase collection to the appropriate master list
 		if ( isPlace )
 			m_placeList.push_back( phrase );
 		else
@@ -302,20 +600,19 @@ bool BotPhraseManager::Initialize( const char *filename, int voiceBank )
 	return true;
 }
 
-void BotPhraseManager::OnMapChange( void )
+//--------------------------------------------------------------------------------------------------------------
+BotPhraseManager::~BotPhraseManager()
 {
-	m_placeCount = 0;
-}
-
-void BotPhraseManager::OnRoundRestart( void )
-{
-	m_placeCount = 0;
-	for ( BotPhraseList::iterator it = m_placeList.begin(); it != m_placeList.end(); ++it )
-		(*it)->Randomize();
+	// free phrase resources
 	for ( BotPhraseList::iterator it = m_list.begin(); it != m_list.end(); ++it )
-		(*it)->Randomize();
+		delete *it;
+	for ( BotPhraseList::iterator it = m_placeList.begin(); it != m_placeList.end(); ++it )
+		delete *it;
+	m_list.clear();
+	m_placeList.clear();
 }
 
+//--------------------------------------------------------------------------------------------------------------
 unsigned int BotPhraseManager::NameToID( const char *name ) const
 {
 	for ( BotPhraseList::const_iterator it = m_placeList.begin(); it != m_placeList.end(); ++it )
@@ -331,6 +628,7 @@ unsigned int BotPhraseManager::NameToID( const char *name ) const
 	return 0;
 }
 
+//--------------------------------------------------------------------------------------------------------------
 const char *BotPhraseManager::IDToName( unsigned int id ) const
 {
 	for ( BotPhraseList::const_iterator it = m_placeList.begin(); it != m_placeList.end(); ++it )
@@ -346,6 +644,10 @@ const char *BotPhraseManager::IDToName( unsigned int id ) const
 	return NULL;
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Given a name, return the associated phrase collection
+ */
 const BotPhrase *BotPhraseManager::GetPhrase( const char *name ) const
 {
 	for ( BotPhraseList::const_iterator it = m_list.begin(); it != m_list.end(); ++it )
@@ -356,6 +658,10 @@ const BotPhrase *BotPhraseManager::GetPhrase( const char *name ) const
 	return NULL;
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Given a name, return the associated Place phrase collection
+ */
 const BotPhrase *BotPhraseManager::GetPlace( const char *name ) const
 {
 	if ( name == NULL )
@@ -368,6 +674,10 @@ const BotPhrase *BotPhraseManager::GetPlace( const char *name ) const
 	return NULL;
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Given a name, return the associated Place phrase collection
+ */
 const BotPhrase *BotPhraseManager::GetPlace( unsigned int id ) const
 {
 	if ( id == 0 )
@@ -380,532 +690,132 @@ const BotPhrase *BotPhraseManager::GetPlace( unsigned int id ) const
 	return NULL;
 }
 
-int BotPhraseManager::FindPlaceIndex( Place place ) const
+//--------------------------------------------------------------------------------------------------------------
+int BotPhraseManager::FindPlaceIndex( Place where ) const
 {
 	for ( int i = 0; i < m_placeCount; ++i )
 	{
-		if ( m_placeStatementHistory[i].placeID == place )
+		if ( m_placeStatementHistory[i].placeID == where )
 			return i;
 	}
 	if ( m_placeCount >= 64 )
 		return -1;
 
 	int index = m_placeCount;
-	m_placeStatementHistory[index].placeID = place;
+	m_placeStatementHistory[index].placeID = where;
 	m_placeStatementHistory[index].timer.Invalidate();
 	++m_placeCount;
 	return index;
 }
 
-float BotPhraseManager::GetPlaceStatementInterval( Place place ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return time last statement of given type was emitted by a teammate for the given place
+ */
+float BotPhraseManager::GetPlaceStatementInterval( Place where ) const
 {
-	int index = FindPlaceIndex( place );
+	int index = FindPlaceIndex( where );
 	if ( index < 0 || index >= m_placeCount )
 		return 99999.9f;
 	return m_placeStatementHistory[index].timer.GetElapsedTime();
 }
 
-void BotPhraseManager::ResetPlaceStatementInterval( Place place )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Set time of last statement of given type was emitted by a teammate for the given place
+ */
+void BotPhraseManager::ResetPlaceStatementInterval( Place where )
 {
-	int index = FindPlaceIndex( place );
+	int index = FindPlaceIndex( where );
 	if ( index >= 0 && index < m_placeCount )
 		m_placeStatementHistory[index].timer.Start();
 }
 
+//--------------------------------------------------------------------------------------------------------------
 #if defined( _MSC_VER )
 #pragma warning( suppress : 26495 )
 #endif
-BotStatement::BotStatement( BotChatterInterface *owner, BotStatementType type, float lifetime )
+BotStatement::BotStatement( BotChatterInterface *chatter, BotStatementType type, float expireDuration )
 {
-	m_owner = owner;
+	m_chatter = chatter;
 	m_next = NULL;
 	m_prev = NULL;
 	m_type = type;
-	m_subjectID = -1;
+	m_subject = -1;
 	m_place = UNDEFINED_PLACE;
 	m_meme = NULL;
-	m_creationTimestamp = gpGlobals->time;
+	m_timestamp = gpGlobals->time;
 	m_startTime = gpGlobals->time;
-	m_expireTime = gpGlobals->time + lifetime;
-	m_speakingStartTime = 0.0f;
+	m_expireTime = gpGlobals->time + expireDuration;
+	m_speakTimestamp = 0.0f;
 	m_isSpeaking = false;
-	m_nextPhraseTime = 0.0f;
-	m_currentPhrase = -1;
-	m_phraseCount = 0;
+	m_nextTime = 0.0f;
+	m_index = -1;
+	m_count = 0;
 	m_conditionCount = 0;
 }
 
+//--------------------------------------------------------------------------------------------------------------
 BotStatement::~BotStatement()
 {
 	if ( m_meme )
 		::operator delete( m_meme );
 }
 
-void BotStatement::AppendPhrase( const BotPhrase *phrase )
+//--------------------------------------------------------------------------------------------------------------
+CCSBot *BotStatement::GetOwner( void ) const
 {
-	if ( phrase && m_phraseCount < 4 )
-	{
-		m_phrase[m_phraseCount].isPhrase = true;
-		m_phrase[m_phraseCount].phrase = phrase;
-		++m_phraseCount;
-	}
+	return m_chatter->GetOwner();
 }
 
-void BotStatement::AppendPhrase( ContextType context )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Attach a meme to this statement, to be transmitted to other friendly bots when spoken
+ */
+void BotStatement::AttachMeme( BotMeme *meme )
 {
-	if ( m_phraseCount < 4 )
-	{
-		m_phrase[m_phraseCount].isPhrase = false;
-		m_phrase[m_phraseCount].context = context;
-		++m_phraseCount;
-	}
+	m_meme = meme;
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Add a conditions that must be true for the statement to be spoken
+ */
 void BotStatement::AddCondition( ConditionType condition )
 {
 	if ( m_conditionCount < 4 )
 		m_condition[m_conditionCount++] = condition;
 }
 
-void BotStatement::AttachMeme( BotMeme *meme )
-{
-	m_meme = meme;
-}
-
-CCSBot *BotStatement::GetOwner( void ) const
-{
-	return m_owner->GetOwner();
-}
-
-Place BotStatement::GetPlace( void ) const
-{
-	if ( m_place )
-		return m_place;
-	for ( int i = 0; i < m_phraseCount; ++i )
-	{
-		if ( m_phrase[i].isPhrase && m_phrase[i].phrase->IsPlace() )
-			return m_phrase[i].phrase->GetID();
-	}
-	return UNDEFINED_PLACE;
-}
-
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if this statement is "important" and not personality chatter
+ */
 bool BotStatement::IsImportant( void ) const
 {
-	for ( int i = 0; i < m_phraseCount; ++i )
+	// if a statement contains any important phrases, it is important
+	for ( int i = 0; i < m_count; ++i )
 	{
-		if ( m_phrase[i].isPhrase )
-		{
-			if ( m_phrase[i].phrase->IsImportant() )
-				return true;
-		}
-		else if ( m_phrase[i].context == CURRENT_ENEMY_COUNT )
+		if ( m_statement[i].isPhrase && m_statement[i].phrase->IsImportant() )
+			return true;
+
+		// hack for now - phrases with enemy counts are important
+		if ( !m_statement[i].isPhrase && m_statement[i].context == CURRENT_ENEMY_COUNT )
 			return true;
 	}
+
 	return false;
 }
 
-bool BotStatement::HasCount( void ) const
-{
-	for ( int i = 0; i < m_phraseCount; ++i )
-	{
-		if ( !m_phrase[i].isPhrase && m_phrase[i].context == CURRENT_ENEMY_COUNT )
-			return true;
-	}
-	return false;
-}
-
-bool BotStatement::IsRedundant( const BotStatement *statement ) const
-{
-	if ( m_type == BOT_STATEMENT_CRITICAL || m_type == BOT_STATEMENT_HELP ||
-		m_type == BOT_STATEMENT_PLAN || m_type == BOT_STATEMENT_RESPONSE )
-		return false;
-	if ( m_type != statement->m_type )
-		return false;
-	Place place = GetPlace();
-	Place otherPlace = statement->GetPlace();
-	if ( place && otherPlace && place == otherPlace )
-		return true;
-	if ( !place && !otherPlace && m_subjectID == -1 && statement->m_subjectID == -1 )
-		return true;
-	return m_subjectID != -1 && statement->m_subjectID != -1 && m_subjectID == statement->m_subjectID;
-}
-
-void BotStatement::Convert( const BotStatement *statement )
-{
-	if ( m_type == BOT_STATEMENT_PLAN && statement->m_type == BOT_STATEMENT_PLAN )
-	{
-		static const BotPhrase *agree = TheBotPhrases->GetPhrase( "AgreeWithPlan" );
-		if ( m_phrase[0].phrase != agree && m_phrase[0].phrase == statement->m_phrase[0].phrase )
-		{
-			float time = gpGlobals->time;
-			if ( m_place == statement->m_place )
-			{
-				m_phrase[0].phrase = agree;
-				m_startTime = time + RANDOM_FLOAT( 0.5f, 1.0f );
-			}
-			else
-				m_startTime = time + RANDOM_FLOAT( 3.0f, 4.0f );
-		}
-	}
-}
-
-void BotChatterInterface::RemoveStatement( BotStatement *statement )
-{
-	if ( statement->m_next )
-		statement->m_next->m_prev = statement->m_prev;
-	if ( statement->m_prev )
-		statement->m_prev->m_next = statement->m_next;
-	else
-		m_statementList = statement->m_next;
-	delete statement;
-}
-
-void BotChatterInterface::Affirmative( void )
-{
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_RESPONSE, 3.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "Affirmative" ) );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::Negative( void )
-{
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_RESPONSE, 3.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "Negative" ) );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::Clear( Place place )
-{
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 10.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPlace( place ) );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "Clear" ) );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::Scared( void )
-{
-	if ( m_scaredTimer.IsLessThen( 10.0f ) )
-		return;
-	m_scaredTimer.Start();
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_EMOTE, 1.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "ScaredEmote" ) );
-	statement->AddCondition( BotStatement::IS_ATTACKING );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::ReportIn( void )
-{
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_REQUEST, 10.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "RequestReport" ) );
-	statement->AddCondition( BotStatement::RADIO_SILENCE );
-	statement->AttachMeme( new BotRequestReportMeme );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::RequestBombLocation( void )
-{
-	if ( m_hasRequestedBombLocation )
-		return;
-	m_hasRequestedBombLocation = true;
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_REQUEST, 10.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "WhereIsTheBomb" ) );
-	statement->AttachMeme( new BotWhereBombMeme );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::Say( const char *phrase, float lifetime, float delay )
-{
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_SAY, lifetime );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( phrase ) );
-	if ( delay > 0.0f )
-		statement->SetStartTime( gpGlobals->time + delay );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::Encourage( const char *phrase, float interval, float lifetime )
-{
-	if ( m_encourageTimer.IsElapsed() )
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_SAY, lifetime );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( phrase ) );
-		AddStatement( statement );
-		m_encourageTimer.Start( interval );
-	}
-}
-
-void BotChatterInterface::TalkingToHostages( void )
-{
-}
-
-void BotChatterInterface::OnEvent( GameEventType, CBaseEntity *, CBaseEntity * )
-{
-}
-
-void BotChatterInterface::FriendlyFire( void )
-{
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_FRIENDLY_FIRE, 1.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "FriendlyFire" ) );
-	float time = gpGlobals->time;
-	statement->SetStartTime( time + RANDOM_FLOAT( 0.3f, 0.5f ) );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::KilledFriend( void )
-{
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_KILLED_FRIEND, 2.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "KilledFriend" ) );
-	float time = gpGlobals->time;
-	statement->SetStartTime( time + RANDOM_FLOAT( 0.5f, 1.0f ) );
-	AddStatement( statement );
-}
-
-const Vector *GetRandomSpotAtPlace( Place place )
-{
-	int count = 0;
-	for ( NavAreaList::const_iterator it = TheNavAreaList.begin(); it != TheNavAreaList.end(); ++it )
-	{
-		if ( (*it)->GetPlace() == place )
-			++count;
-	}
-	if ( count )
-	{
-		int selection = RANDOM_LONG( 0, count - 1 );
-		for ( NavAreaList::const_iterator it = TheNavAreaList.begin(); it != TheNavAreaList.end(); ++it )
-		{
-			if ( (*it)->GetPlace() == place && selection == 0 )
-				return (*it)->GetCenter();
-		}
-	}
-	return NULL;
-}
-
-void BotChatterInterface::HeardNoise( const Vector *position )
-{
-	if ( !TheCSBots()->IsRoundOver() && m_noiseTimer.IsElapsed() )
-	{
-		m_noiseTimer.Start( 20.0f );
-		if ( RANDOM_FLOAT( 0.0f, 100.0f ) < 33.0f )
-		{
-			BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 5.0f );
-			statement->AppendPhrase( TheBotPhrases->GetPhrase( "HeardNoise" ) );
-			statement->SetPlace( TheNavAreaGrid.GetPlace( position ) );
-			AddStatement( statement );
-		}
-	}
-}
-
-void BotChatterInterface::HostageDown( void )
-{
-	if ( !TheCSBots()->IsRoundOver() )
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 3.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "HostageDown" ) );
-		AddStatement( statement );
-	}
-}
-
-void BotChatterInterface::HostagesTaken( void )
-{
-	if ( !TheCSBots()->IsRoundOver() )
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 3.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "HostagesTaken" ) );
-		AddStatement( statement );
-	}
-}
-
-void BotChatterInterface::HostagesBeingTaken( void )
-{
-	if ( !TheCSBots()->IsRoundOver() )
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 3.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "HostagesBeingTaken" ) );
-		statement->AttachMeme( new BotHostageBeingTakenMeme );
-		AddStatement( statement );
-	}
-}
-
-void BotChatterInterface::AnnouncePlan( const char *phrase, Place place )
-{
-	if ( !TheCSBots()->IsRoundOver() )
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_PLAN, 10.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( phrase ) );
-		statement->SetPlace( place );
-		float roundStart = TheCSBots()->GetRoundStartTimestamp();
-		statement->SetStartTime( roundStart + RANDOM_FLOAT( 2.0f, 3.0f ) );
-		AddStatement( statement );
-	}
-}
-
-void BotChatterInterface::GuardingHostages( Place place, bool isPlan )
-{
-	if ( TheCSBots()->IsRoundOver() || m_guardTimer.IsLessThen( 20.0f ) )
-		return;
-	if ( isPlan )
-		AnnouncePlan( "GoingToGuardHostages", place );
-	else
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_SAY, 3.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "GuardingHostages" ) );
-		AddStatement( statement );
-	}
-}
-
-void BotChatterInterface::GuardingHostageEscapeZone( bool isPlan )
-{
-	if ( TheCSBots()->IsRoundOver() || m_guardTimer.IsLessThen( 20.0f ) )
-		return;
-	if ( isPlan )
-		AnnouncePlan( "GoingToGuardHostageEscapeZone", UNDEFINED_PLACE );
-	else
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_SAY, 3.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "GuardingHostageEscapeZone" ) );
-		AddStatement( statement );
-	}
-}
-
-void BotChatterInterface::GoingToPlantTheBomb( Place place )
-{
-	if ( TheCSBots()->IsRoundOver() || m_guardTimer.IsLessThen( 10.0f ) )
-		return;
-	m_guardTimer.Start();
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_CRITICAL, 10.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "GoingToPlantBomb" ) );
-	statement->SetPlace( place );
-	statement->AttachMeme( new BotFollowMeme );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::EscortingHostages( void )
-{
-	if ( TheCSBots()->IsRoundOver() || !m_escortingTimer.IsElapsed() )
-		return;
-	m_escortingTimer.Start( 10.0f );
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_PLAN, 5.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "EscortingHostages" ) );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::BombsiteClear( int bombsite )
-{
-	const CCSBotManager::Zone *zone = TheCSBots()->GetZone( bombsite );
-	if ( zone )
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 10.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPlace( TheNavAreaGrid.GetPlace( &zone->m_center ) ) );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "BombsiteClear" ) );
-		statement->AttachMeme( new BotBombsiteStatusMeme( bombsite, 0 ) );
-		AddStatement( statement );
-	}
-}
-
-void BotChatterInterface::FoundPlantedBomb( int bombsite )
-{
-	const CCSBotManager::Zone *zone = TheCSBots()->GetZone( bombsite );
-	if ( zone )
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 3.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "PlantedBombPlace" ) );
-		statement->SetPlace( TheNavAreaGrid.GetPlace( &zone->m_center ) );
-		statement->AttachMeme( new BotBombsiteStatusMeme( bombsite, 1 ) );
-		AddStatement( statement );
-	}
-}
-
-BotChatterInterface::BotChatterInterface( CCSBot *bot )
-{
-	m_bot = bot;
-	m_statementList = NULL;
-	static int nextPitch = 0;
-	switch ( nextPitch )
-	{
-	case 0:
-		m_pitch = RANDOM_LONG( 105, 110 );
-		break;
-	case 1:
-		m_pitch = RANDOM_LONG( 95, 105 );
-		break;
-	case 2:
-		m_pitch = RANDOM_LONG( 85, 95 );
-		break;
-	}
-	nextPitch = (nextPitch + 1) % 3;
-	Reset();
-}
-
-BotChatterInterface::~BotChatterInterface()
-{
-	BotStatement* statement = m_statementList;
-	while ( statement )
-	{
-		BotStatement* next = statement->m_next;
-		delete statement;
-		statement = next;
-	}
-}
-
-void BotChatterInterface::Reset( void )
-{
-	BotStatement *statement = m_statementList;
-	while ( statement )
-	{
-		BotStatement *next = statement->m_next;
-		if ( statement->m_type != BOT_STATEMENT_PERSISTENT )
-			RemoveStatement( statement );
-		statement = next;
-	}
-	m_hasSeenEnemy = false;
-	m_firstSeenEnemyTimestamp = 0.0f;
-	m_hasReportedEnemies = false;
-	m_hasRequestedBombLocation = false;
-	m_encourageTimer.Invalidate();
-	m_needBackupTimer.Invalidate();
-	m_statementTimer.Invalidate();
-	m_looseBombTimer.Invalidate();
-	m_noiseTimer.Invalidate();
-	m_scaredTimer.Invalidate();
-	m_guardTimer.Invalidate();
-	m_escortingTimer.Invalidate();
-	ResetRadioSilenceDuration();
-}
-
-float BotChatterInterface::GetRadioSilenceDuration( void )
-{
-	if ( m_bot->m_iTeam != TERRORIST && m_bot->m_iTeam != CT )
-		return 99999.9f;
-
-	return m_radioSilenceInterval[m_bot->m_iTeam - TERRORIST].GetElapsedTime();
-}
-
-void BotChatterInterface::ResetRadioSilenceDuration( void )
-{
-	if ( m_bot->m_iTeam != TERRORIST && m_bot->m_iTeam != CT )
-		return;
-
-	m_radioSilenceInterval[m_bot->m_iTeam - TERRORIST].Start();
-}
-
-bool BotChatterInterface::ShouldSpeak( void ) const
-{
-	if ( m_bot->GetFriendsRemaining() == 0 )
-		return false;
-	return std::min( m_bot->GetNearbyFriendCount(), m_bot->GetFriendsRemaining() ) != m_bot->GetFriendsRemaining();
-}
-
-bool BotStatement::IsObsolete( void ) const
-{
-	if ( GetOwner()->GetGameState()->IsRoundOver() && m_type != BOT_STATEMENT_EMOTE )
-		return true;
-	return gpGlobals->time > m_expireTime;
-}
-
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Verify all attached conditions
+ */
 bool BotStatement::IsValid( void ) const
 {
 	for ( int i = 0; i < m_conditionCount; ++i )
 	{
-		if ( m_condition[i] == IS_ATTACKING && !GetOwner()->IsAttacking() )
+		if ( m_condition[i] == IS_IN_COMBAT && !GetOwner()->IsAttacking() )
 			return false;
 		if ( m_condition[i] == ENEMIES_REMAINING && GetOwner()->GetEnemiesRemaining() == 0 )
 			return false;
@@ -913,118 +823,417 @@ bool BotStatement::IsValid( void ) const
 	return true;
 }
 
-bool BotChatterInterface::NeedBackup( void )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if this statement is essentially the same as the given one
+ */
+bool BotStatement::IsRedundant( const BotStatement *say ) const
 {
-	if ( m_needBackupTimer.IsLessThen( 10.0f ) )
+	// special cases
+	if ( m_type == REPORT_CRITICAL_EVENT || m_type == REPORT_REQUEST_HELP ||
+		m_type == REPORT_MY_PLAN || m_type == REPORT_ACKNOWLEDGE )
 		return false;
-	m_needBackupTimer.Start();
-	if ( m_bot->GetFriendsRemaining() )
+
+	// check if topics are different
+	if ( m_type != say->m_type )
+		return false;
+
+	Place place = GetPlace();
+	Place otherPlace = say->GetPlace();
+	if ( place && otherPlace && place == otherPlace )
 	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_HELP, 10.0f );
-		Place place = m_bot->GetPlace();
-		statement->AppendPhrase( TheBotPhrases->GetPlace( place ) );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "Help" ) );
-		statement->AttachMeme( new BotHelpMeme( place ) );
-		AddStatement( statement );
+		// talking about the same place
+		return true;
+	}
+
+	if ( !place && !otherPlace && m_subject == -1 && say->m_subject == -1 )
+	{
+		// neither has place or subject, so they are the same
+		return true;
+	}
+
+	return m_subject != -1 && say->m_subject != -1 && m_subject == say->m_subject;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if this statement is no longer appropriate to say
+ */
+bool BotStatement::IsObsolete( void ) const
+{
+	// if the round is over, the only things we should say are emotes
+	if ( GetOwner()->GetGameState()->IsRoundOver() )
+	{
+		if ( m_type != REPORT_EMOTE )
+			return true;
+	}
+
+	// check if statement lifetime has expired
+	return gpGlobals->time > m_expireTime;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Possibly change what were going to say base on what teammate is saying
+ */
+void BotStatement::Convert( const BotStatement *say )
+{
+	if ( m_type == REPORT_MY_PLAN && say->m_type == REPORT_MY_PLAN )
+	{
+		static const BotPhrase *meToo = TheBotPhrases->GetPhrase( "AgreeWithPlan" );
+
+		// don't reconvert
+		if ( m_statement[0].phrase == meToo )
+			return;
+
+		// if our plans are the same, change our statement to "me too"
+		if ( m_statement[0].phrase == say->m_statement[0].phrase )
+		{
+			float time = gpGlobals->time;
+			if ( m_place == say->m_place )
+			{
+				// same plan at the same place - convert to "me too"
+				m_statement[0].phrase = meToo;
+				m_startTime = time + RANDOM_FLOAT( 0.5f, 1.0f );
+			}
+			else
+			{
+				// same plan at different place - wait a bit to allow others to respond "me too"
+				m_startTime = time + RANDOM_FLOAT( 3.0f, 4.0f );
+			}
+		}
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotStatement::AppendPhrase( const BotPhrase *phrase )
+{
+	if ( phrase && m_count < 4 )
+	{
+		m_statement[m_count].isPhrase = true;
+		m_statement[m_count].phrase = phrase;
+		++m_count;
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Special phrases that depend on the context
+ */
+void BotStatement::AppendPhrase( ContextType contextPhrase )
+{
+	if ( m_count < 4 )
+	{
+		m_statement[m_count].isPhrase = false;
+		m_statement[m_count].context = contextPhrase;
+		++m_count;
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Say our statement
+ */
+bool BotStatement::Update( void )
+{
+	CCSBot *bot = GetOwner();
+
+	// if all of our teammates are dead, the only non-redundant statements are emotes
+	if ( bot->GetFriendsRemaining() == 0 && m_type != REPORT_EMOTE )
+		return false;
+	if ( !m_isSpeaking )
+	{
+		m_isSpeaking = true;
+		m_speakTimestamp = gpGlobals->time;
+	}
+
+	// special case - context dependent delay
+	if ( m_index >= 0 && m_statement[m_index].context == ACCUMULATE_ENEMIES_DELAY )
+	{
+		// report if we see a lot of enemies, or if enough time has passed
+		int count = bot->GetNearbyEnemyCount();
+		if ( count > 3 || gpGlobals->time - m_speakTimestamp > 2.0f )
+		{
+			// enough enemies have accumulated to expire this delay
+			m_nextTime = 0.0f;
+		}
+	}
+	if ( gpGlobals->time <= m_nextTime )
+		return true;
+
+	// check for end of statement
+	if ( ++m_index == m_count )
+	{
+		// transmit any memes carried in this statement to our teammates
+		if ( m_meme )
+			m_meme->Transmit( bot );
+		return false;
+	}
+
+	// start next part of statement
+	const BotPhrase *phrase = NULL;
+	if ( m_statement[m_index].isPhrase )
+	{
+		// normal phrase
+		phrase = m_statement[m_index].phrase;
 	}
 	else
-		Scared();
+	{
+		// context-dependant phrase
+		switch ( m_statement[m_index].context )
+		{
+		case CURRENT_ENEMY_COUNT:
+		{
+			int enemyCount = bot->GetNearbyEnemyCount();
+			int friends = bot->GetNearbyFriendCount();
+
+			// if we are outnumbered, ask for help
+			if ( enemyCount - 1 > friends )
+			{
+				phrase = TheBotPhrases->GetPhrase( "Help" );
+				m_meme = new BotHelpMeme( UNDEFINED_PLACE );
+			}
+			else if ( enemyCount > 1 )
+			{
+				phrase = TheBotPhrases->GetPhrase( "EnemySpotted" );
+				phrase->SetCountCriteria( enemyCount );
+			}
+			break;
+		}
+		case REMAINING_ENEMY_COUNT:
+		{
+			unsigned int remaining = bot->GetEnemiesRemaining();
+			if ( remaining <= 3 )
+			{
+				static const char *speak[] = { "NoEnemiesLeft", "OneEnemyLeft", "TwoEnemiesLeft", "ThreeEnemiesLeft" };
+				phrase = TheBotPhrases->GetPhrase( speak[remaining] );
+			}
+			break;
+		}
+		case SHORT_DELAY:
+		{
+			float time = gpGlobals->time;
+			m_nextTime = time + RANDOM_FLOAT( 0.1f, 0.5f );
+			return true;
+		}
+		case LONG_DELAY:
+		{
+			float time = gpGlobals->time;
+			m_nextTime = time + RANDOM_FLOAT( 1.0f, 2.0f );
+			return true;
+		}
+		case ACCUMULATE_ENEMIES_DELAY:
+			// wait until test becomes true
+			m_nextTime = 100000000.0f;
+			return true;
+		}
+	}
+	if ( phrase == NULL )
+	{
+		// skip directly to the next phrase
+		m_nextTime = 0.0f;
+		return true;
+	}
+
+	float duration;
+
+	// if chatter system is in "standard radio" mode, send the equivalent radio command
+	if ( bot->GetChatter()->GetVerbosity() == BotChatterInterface::RADIO )
+	{
+		if ( phrase->GetRadioEquivalent() != EVENT_INVALID )
+		{
+			// use the standard radio
+			bot->GetChatter()->ResetRadioSilenceDuration();
+			bot->SendRadioMessage( phrase->GetRadioEquivalent() );
+			duration = 2.0f;
+		}
+		else
+		{
+			// skip directly to the next phrase
+			m_nextTime = 0.0f;
+			return true;
+		}
+	}
+	else
+	{
+		// set place criteria
+		phrase->SetPlaceCriteria( m_place );
+		const BotProfile *profile = bot->GetProfile();
+		const char *speakable = phrase->GetSpeakable( profile->GetVoiceBank(), &duration );
+		if ( phrase->IsPlace() )
+		{
+			// don't repeat the place if someone just mentioned it not too long ago
+			if ( TheBotPhrases->GetPlaceStatementInterval( phrase->GetID() ) < 20.0f )
+			{
+				m_nextTime = gpGlobals->time + duration + 0.1f;
+				return true;
+			}
+			TheBotPhrases->ResetPlaceStatementInterval( phrase->GetID() );
+		}
+		if ( speakable )
+		{
+			bot->Radio( speakable, NULL, static_cast<short>(profile->GetVoicePitch()), false );
+			bot->GetChatter()->ResetRadioSilenceDuration();
+			bot->StartVoiceFeedback( duration + 1.0f );
+		}
+		else if ( phrase->GetRadioEquivalent() != EVENT_INVALID )
+		{
+			// use the standard radio
+			bot->SendRadioMessage( phrase->GetRadioEquivalent() );
+			bot->GetChatter()->ResetRadioSilenceDuration();
+			duration = 2.0f;
+		}
+		else
+		{
+			// skip directly to the next phrase
+			m_nextTime = 0.0f;
+		}
+	}
+	m_nextTime = gpGlobals->time + duration + 0.1f;
 	return true;
 }
 
-void BotChatterInterface::PinnedDown( void )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * If this statement refers to a specific place, return that place
+ * Places can be implicit in the statement, or explicitly defined
+ */
+Place BotStatement::GetPlace( void ) const
 {
-	if ( m_needBackupTimer.IsLessThen( 10.0f ) )
+	// return any explicitly set place if we have one
+	if ( m_place )
+		return m_place;
+	// look for an implicit place in our statement
+	for ( int i = 0; i < m_count; ++i )
+	{
+		if ( m_statement[i].isPhrase && m_statement[i].phrase->IsPlace() )
+			return m_statement[i].phrase->GetID();
+	}
+	return UNDEFINED_PLACE;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if this statement has an associated count
+ */
+bool BotStatement::HasCount( void ) const
+{
+	for ( int i = 0; i < m_count; ++i )
+	{
+		if ( !m_statement[i].isPhrase && m_statement[i].context == CURRENT_ENEMY_COUNT )
+			return true;
+	}
+	return false;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+CountdownTimer BotChatterInterface::m_encourageTimer;
+IntervalTimer BotChatterInterface::m_radioSilenceInterval[2];
+
+enum PitchHack
+{
+	P_HI,
+	P_NORMAL,
+	P_LOW
+};
+
+static int nextPitch = P_HI;
+
+//--------------------------------------------------------------------------------------------------------------
+BotChatterInterface::BotChatterInterface( CCSBot *me )
+{
+	m_me = me;
+	m_statementList = NULL;
+	switch ( nextPitch )
+	{
+	case P_HI:
+		m_pitch = RANDOM_LONG( 105, 110 );
+		break;
+	case P_NORMAL:
+		m_pitch = RANDOM_LONG( 95, 105 );
+		break;
+	case P_LOW:
+		m_pitch = RANDOM_LONG( 85, 95 );
+		break;
+	}
+	nextPitch = (nextPitch + 1) % 3;
+	Reset();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+BotChatterInterface::~BotChatterInterface()
+{
+	// free pending statements
+	BotStatement *statement = m_statementList;
+	while ( statement )
+	{
+		BotStatement *next = statement->m_next;
+		delete statement;
+		statement = next;
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Reset to initial state
+ */
+void BotChatterInterface::Reset( void )
+{
+	// removing pending statements - except for those about the round results
+	BotStatement *statement = m_statementList;
+	while ( statement )
+	{
+		BotStatement *next = statement->m_next;
+		if ( statement->m_type != REPORT_ROUND_END )
+			RemoveStatement( statement );
+		statement = next;
+	}
+	m_seeAtLeastOneEnemy = false;
+	m_timeWhenSawFirstEnemy = 0.0f;
+	m_reportedEnemies = false;
+	m_requestedBombLocation = false;
+	m_encourageTimer.Invalidate();
+	m_needBackupInterval.Invalidate();
+	m_spottedBomberInterval.Invalidate();
+	m_spottedLooseBombTimer.Invalidate();
+	m_heardNoiseTimer.Invalidate();
+	m_scaredInterval.Invalidate();
+	m_planInterval.Invalidate();
+	m_escortingHostageTimer.Invalidate();
+	ResetRadioSilenceDuration();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Register a statement for speaking
+ */
+void BotChatterInterface::AddStatement( BotStatement *statement, bool mustAdd )
+{
+	// don't add statements if bot chatter is shut off
+	if ( GetVerbosity() == OFF )
 		return;
-	m_needBackupTimer.Start();
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_HELP, 10.0f );
-	Place place = m_bot->GetPlace();
-	statement->AppendPhrase( TheBotPhrases->GetPlace( place ) );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "PinnedDown" ) );
-	statement->AttachMeme( new BotHelpMeme( place ) );
-	statement->AddCondition( BotStatement::IS_ATTACKING );
-	AddStatement( statement );
-}
 
-void BotChatterInterface::EnemySpotted( void )
-{
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_ENEMY_SPOTTED, 10.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPlace( m_bot->GetLastEnemyPlace() ) );
-	statement->AppendPhrase( BotStatement::ACCUMULATE_ENEMIES );
-	statement->AppendPhrase( BotStatement::CURRENT_ENEMY_COUNT );
-	statement->AddCondition( BotStatement::IS_ATTACKING );
-	AddStatement( statement );
-}
-
-void BotChatterInterface::KilledMyEnemy( int enemyID )
-{
-	if ( std::min( m_bot->GetNearbyEnemyCount(), m_bot->GetEnemiesRemaining() ) > 1 )
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_KILLED_ENEMY, 3.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "KilledMyEnemy" ) );
-		statement->SetSubject( enemyID );
-		AddStatement( statement );
-	}
-}
-
-void BotChatterInterface::EnemiesRemaining( void )
-{
-	if ( std::min( m_bot->GetNearbyEnemyCount(), m_bot->GetEnemiesRemaining() ) <= 1 )
-	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_REMAINING_COUNT, 5.0f );
-		statement->AppendPhrase( BotStatement::REMAINING_ENEMY_COUNT );
-		float time = gpGlobals->time;
-		statement->SetStartTime( time + RANDOM_FLOAT( 2.0f, 4.0f ) );
-		AddStatement( statement );
-	}
-}
-
-void BotChatterInterface::ReportEnemies( void )
-{
-	if ( !m_bot->IsAlive() )
+	// if we only want mission-critical radio chatter, ignore non-important phrases
+	if ( GetVerbosity() == MINIMAL && !statement->IsImportant() )
 		return;
-	int count = std::min( m_bot->GetNearbyEnemyCount(), m_bot->GetEnemiesRemaining() );
-	if ( count )
-	{
-		if ( !m_hasSeenEnemy )
-		{
-			m_hasSeenEnemy = true;
-			m_firstSeenEnemyTimestamp = gpGlobals->time;
-		}
-		if ( !m_hasReportedEnemies )
-		{
-			if ( !m_bot->IsOutnumbered() || !NeedBackup() )
-				m_bot->GetChatter()->EnemySpotted();
-			m_hasReportedEnemies = true;
-		}
-	}
-	else
-	{
-		m_hasSeenEnemy = false;
-		m_hasReportedEnemies = false;
-	}
-}
 
-void BotChatterInterface::AddStatement( BotStatement *statement, bool mustSpeak )
-{
-	if ( cv_bot_chatter.string )
-	{
-		int mode = toupper( static_cast<unsigned char>(cv_bot_chatter.string[0]) );
-		if ( mode == 'O' || (mode == 'M' && !statement->IsImportant()) )
-			return;
-	}
-	if ( !m_bot->IsAlive() && !mustSpeak )
+	// don't add statements if we're dead
+	if ( !m_me->IsAlive() && !mustAdd )
 		return;
-	if ( statement->m_phraseCount == 0 )
+
+	// don't add empty statements
+	if ( statement->m_count == 0 )
 	{
 		delete statement;
 		return;
 	}
+
+	// don't add statements that are redundant with something we're already waiting to say
 	for ( BotStatement *other = m_statementList; other; other = other->m_next )
 	{
 		if ( statement->IsRedundant( other ) )
 		{
-			m_bot->PrintIfWatched( "I tried to say something I'm already saying.\n" );
+			m_me->PrintIfWatched( "I tried to say something I'm already saying.\n" );
 			delete statement;
 			return;
 		}
@@ -1047,67 +1256,134 @@ void BotChatterInterface::AddStatement( BotStatement *statement, bool mustSpeak 
 		m_statementList = statement;
 }
 
-BotStatement *BotChatterInterface::GetActiveStatement( void )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Remove a statement
+ */
+void BotChatterInterface::RemoveStatement( BotStatement *statement )
 {
-	BotStatement *active = NULL;
-	float timestamp = 1000000000.0f;
-	for ( int i = 1; i <= gpGlobals->maxClients; ++i )
+	if ( statement->m_next )
+		statement->m_next->m_prev = statement->m_prev;
+	if ( statement->m_prev )
+		statement->m_prev->m_next = statement->m_next;
+	else
+		m_statementList = statement->m_next;
+	delete statement;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Track nearby enemy count and report enemy activity
+ */
+void BotChatterInterface::ReportEnemies( void )
+{
+	if ( !m_me->IsAlive() )
+		return;
+	int count = m_me->GetNearbyEnemyCount();
+	if ( count )
 	{
-		CBasePlayer *player = static_cast<CBasePlayer *>(UTIL_PlayerByIndex( i ));
-		if ( player == NULL || FNullEnt( player->pev ) || STRING( player->pev->netname )[0] == '\0' )
-			continue;
-		if ( !player->IsBot() && !player->IsAlive() )
-			continue;
-		if ( player->m_iTeam != m_bot->m_iTeam || !player->IsBot() )
-			continue;
-		CCSBot *bot = static_cast<CCSBot *>(player);
-		for ( BotStatement *statement = bot->GetChatter()->m_statementList; statement; statement = statement->m_next )
+		if ( !m_seeAtLeastOneEnemy )
 		{
-			if ( statement->m_isSpeaking )
-				return statement;
-			if ( statement->m_startTime < timestamp )
+			m_seeAtLeastOneEnemy = true;
+			m_timeWhenSawFirstEnemy = gpGlobals->time;
+		}
+		if ( !m_reportedEnemies )
+		{
+			if ( !m_me->IsOutnumbered() || !NeedBackup() )
+				m_me->GetChatter()->EnemySpotted();
+			m_reportedEnemies = true;
+		}
+	}
+	else
+	{
+		m_seeAtLeastOneEnemy = false;
+		m_reportedEnemies = false;
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::OnEvent( GameEventType, CBaseEntity *, CBaseEntity * )
+{
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Invoked when we die
+ */
+void BotChatterInterface::OnDeath( void )
+{
+	if ( m_statementList && m_statementList->m_isSpeaking )
+	{
+		if ( m_me->GetChatter()->GetVerbosity() == BotChatterInterface::MINIMAL ||
+			m_me->GetChatter()->GetVerbosity() == BotChatterInterface::NORMAL )
+		{
+			// we've died mid-sentance - emit a gargle of pain
+			static const BotPhrase *pain = TheBotPhrases->GetPhrase( "pain" );
+			if ( pain )
 			{
-				active = statement;
-				timestamp = statement->m_creationTimestamp;
+				const BotProfile *profile = m_me->GetProfile();
+				m_me->Radio( pain->GetSpeakable( profile->GetVoiceBank(), NULL ), NULL, static_cast<short>(profile->GetVoicePitch()), true );
+				m_me->GetChatter()->ResetRadioSilenceDuration();
 			}
 		}
 	}
-	if ( active && active->m_startTime <= gpGlobals->time )
-		return active;
-	return NULL;
+
+	// remove all of our statements
+	Reset();
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Process ongoing chatter for this bot
+ */
 void BotChatterInterface::Update( void )
 {
+	// report enemy activity
 	ReportEnemies();
-	if ( ShouldSpeak() && m_bot->GetEnemiesRemaining() > 0 && GetRadioSilenceDuration() > 30.0f )
+
+	// ask team to report in if we havent heard anything in awhile
+	if ( ShouldSpeak() && m_me->GetEnemiesRemaining() > 0 && GetRadioSilenceDuration() > 30.0f )
 		ReportIn();
+
+	// speak if it is our turn
 	BotStatement *active = GetActiveStatement();
-	if ( active && active->GetOwner() == m_bot && !active->Update() )
+	if ( active && active->GetOwner() == m_me && !active->Update() )
 		RemoveStatement( active );
+
+	//
+	// Process active statements.
+	// Removed expired statements, re-order statements according to their relavence and importance
+	// Remove redundant statements (ie: our teammates already said them)
+	//
 	active = GetActiveStatement();
-	if ( active && active->GetOwner() == m_bot )
+	if ( active && active->GetOwner() == m_me )
 		active = NULL;
 	BotStatement *statement = m_statementList;
 	while ( statement )
 	{
 		BotStatement *next = statement->m_next;
+
+		// check statement conditions
 		if ( !statement->IsValid() )
 			RemoveStatement( statement );
 		else if ( !statement->m_isSpeaking )
 		{
+			// check for obsolete statements
 			if ( statement->IsObsolete() )
 			{
-				m_bot->PrintIfWatched( "Statement obsolete - removing.\n" );
+				m_me->PrintIfWatched( "Statement obsolete - removing.\n" );
 				RemoveStatement( statement );
 			}
 			else if ( active )
 			{
-				if ( statement->m_type == BOT_STATEMENT_PLAN && active->m_type == BOT_STATEMENT_PLAN )
-					statement->Convert( active );
+				// convert what we're about to say based on what our teammate is currently saying
+				statement->Convert( active );
+
+				// don't say things our teammates have just said
 				if ( statement->IsRedundant( active ) )
 				{
-					m_bot->PrintIfWatched( "Teammate said what I was going to say - shutting up.\n" );
+					// thie statement is redundant - destroy it
+					m_me->PrintIfWatched( "Teammate said what I was going to say - shutting up.\n" );
 					RemoveStatement( statement );
 				}
 			}
@@ -1116,169 +1392,494 @@ void BotChatterInterface::Update( void )
 	}
 }
 
-void BotMeme::Transmit( CCSBot *sender ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Returns the statement that is being spoken, or is next to be spoken if no-one is speaking now
+ */
+BotStatement *BotChatterInterface::GetActiveStatement( void )
 {
+	// keep track of statement waiting longest to be spoken - it is next
+	BotStatement *earliest = NULL;
+	float earlyTime = 1000000000.0f;
 	for ( int i = 1; i <= gpGlobals->maxClients; ++i )
 	{
 		CBasePlayer *player = static_cast<CBasePlayer *>(UTIL_PlayerByIndex( i ));
-		if ( player == NULL || FNullEnt( player->pev ) || STRING( player->pev->netname )[0] == '\0' || player == sender )
+		if ( player == NULL || FNullEnt( player->pev ) || STRING( player->pev->netname )[0] == '\0' )
 			continue;
+
+		// ignore dead humans
 		if ( !player->IsBot() && !player->IsAlive() )
 			continue;
-		if ( player->m_iTeam == sender->m_iTeam && player->IsBot() )
-			Interpret( sender, static_cast<CCSBot *>(player) );
-	}
-}
 
-void BotHelpMeme::Interpret( CCSBot *sender, CCSBot *receiver ) const
-{
-	receiver->RespondToHelpRequest( sender, m_place, 3000.0f );
-}
+		// ignore enemies, since we can't hear them talk
+		if ( player->m_iTeam != m_me->m_iTeam )
+			continue;
 
-void BotWhereBombMeme::Interpret( CCSBot *, CCSBot *receiver ) const
-{
-	int bombsite = receiver->GetGameState()->GetPlantedBombsite();
-	if ( bombsite != -1 )
-		receiver->GetChatter()->FoundPlantedBomb( bombsite );
-}
-
-void BotRequestReportMeme::Interpret( CCSBot *, CCSBot *receiver ) const
-{
-	receiver->GetChatter()->ReportingIn();
-}
-
-void BotBombsiteStatusMeme::Interpret( CCSBot *, CCSBot *receiver ) const
-{
-	if ( m_state == 0 )
-		receiver->GetGameState()->ClearBombsite( m_bombsite );
-	else
-		receiver->GetGameState()->MarkBombsiteAsPlanted( m_bombsite );
-	if ( receiver->GetTask() == CCSBot::TASK_FIND_TICKING_BOMB )
-	{
-		receiver->Idle();
-		receiver->GetChatter()->Affirmative();
-	}
-}
-
-void BotAllHostagesGoneMeme::Interpret( CCSBot *, CCSBot *receiver ) const
-{
-	receiver->GetGameState()->AllHostagesGone();
-	BotStatement *statement = new BotStatement( receiver->GetChatter(), BOT_STATEMENT_SAY, 3.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "Affirmative" ) );
-	receiver->GetChatter()->AddStatement( statement );
-}
-
-void BotHostageBeingTakenMeme::Interpret( CCSBot *, CCSBot *receiver ) const
-{
-	receiver->GetGameState()->SetHostageTaken( true );
-	if ( !receiver->IsBusy() )
-	{
-		receiver->Idle();
-		BotStatement *statement = new BotStatement( receiver->GetChatter(), BOT_STATEMENT_SAY, 3.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "Affirmative" ) );
-		receiver->GetChatter()->AddStatement( statement );
-	}
-}
-
-void BotBombStatusMeme::Interpret( CCSBot *sender, CCSBot *receiver ) const
-{
-	if ( m_state == CSGameState::BOMB_LOOSE )
-	{
-		receiver->GetGameState()->UpdateLooseBomb( &m_position );
-		if ( receiver->GetTask() == CCSBot::TASK_FETCH_BOMB )
+		// if not a bot, fail the test
+		/// @todo Check if human is currently talking
+		if ( !player->IsBot() )
+			continue;
+		CCSBot *bot = static_cast<CCSBot *>(player);
+		for ( BotStatement *statement = bot->GetChatter()->m_statementList; statement; statement = statement->m_next )
 		{
-			receiver->Idle();
-			receiver->GetChatter()->Affirmative();
+			// if this statement is currently being spoken, return it
+			if ( statement->m_isSpeaking )
+				return statement;
+
+			// keep track of statement that has been waiting longest to be spoken of anyone on our team
+			if ( statement->m_startTime < earlyTime )
+			{
+				earliest = statement;
+				earlyTime = statement->m_timestamp;
+			}
 		}
 	}
-	else if ( m_state == CSGameState::BOMB_CARRIED )
+	if ( earliest && earliest->m_startTime <= gpGlobals->time )
+		return earliest;
+	return NULL;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if we speaking makes sense now
+ */
+bool BotChatterInterface::ShouldSpeak( void ) const
+{
+	// don't talk to non-existent friends
+	if ( m_me->GetFriendsRemaining() == 0 )
+		return false;
+	return m_me->GetNearbyFriendCount() != m_me->GetFriendsRemaining();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+float BotChatterInterface::GetRadioSilenceDuration( void )
+{
+	if ( m_me->m_iTeam != TERRORIST && m_me->m_iTeam != CT )
+		return 99999.9f;
+
+	return m_radioSilenceInterval[m_me->m_iTeam - TERRORIST].GetElapsedTime();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::ResetRadioSilenceDuration( void )
+{
+	if ( m_me->m_iTeam != TERRORIST && m_me->m_iTeam != CT )
+		return;
+
+	m_radioSilenceInterval[m_me->m_iTeam - TERRORIST].Start();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Report enemy sightings
+ */
+void BotChatterInterface::EnemySpotted( void )
+{
+	BotStatement *say = new BotStatement( this, REPORT_VISIBLE_ENEMIES, 10.0f );
+
+	// where are the enemies
+	say->AppendPhrase( TheBotPhrases->GetPlace( m_me->GetLastEnemyPlace() ) );
+
+	// how many are there
+	say->AppendPhrase( BotStatement::ACCUMULATE_ENEMIES_DELAY );
+	say->AppendPhrase( BotStatement::CURRENT_ENEMY_COUNT );
+	say->AddCondition( BotStatement::IS_IN_COMBAT );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::Clear( Place where )
+{
+	BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 10.0f );
+	say->AppendPhrase( TheBotPhrases->GetPlace( where ) );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "Clear" ) );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Request enemy activity report
+ */
+void BotChatterInterface::ReportIn( void )
+{
+	BotStatement *say = new BotStatement( this, REPORT_REQUEST_INFORMATION, 10.0f );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "RequestReport" ) );
+	say->AddCondition( BotStatement::RADIO_SILENCE );
+	say->AttachMeme( new BotRequestReportMeme );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Report our situtation
+ */
+void BotChatterInterface::ReportingIn( void )
+{
+	BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 10.0f );
+
+	// where are we
+	Place place = m_me->GetPlace();
+	say->AppendPhrase( TheBotPhrases->GetPlace( place ) );
+
+	// what are we doing
+	switch ( m_me->GetTask() )
 	{
-		receiver->GetGameState()->UpdateBomber( &m_position );
-		if ( !receiver->IsRogue() && receiver->IsHunting() &&
-			std::min( receiver->GetNearbyEnemyCount(), receiver->GetEnemiesRemaining() ) == 0 )
-			receiver->RespondToHelpRequest( sender, TheNavAreaGrid.GetPlace( &m_position ), -1.0f );
+	case CCSBot::PLANT_BOMB:
+		m_me->GetChatter()->GoingToPlantTheBomb( UNDEFINED_PLACE );
+		break;
+	case CCSBot::DEFUSE_BOMB:
+		m_me->GetChatter()->Say( "DefusingBomb" );
+		break;
+	case CCSBot::GUARD_LOOSE_BOMB:
+	{
+		CBaseEntity *bomb = TheCSBots()->GetLooseBomb();
+		if ( bomb )
+		{
+			say->AppendPhrase( TheBotPhrases->GetPhrase( "GuardingLooseBomb" ) );
+			say->AttachMeme( new BotBombStatusMeme( CSGameState::LOOSE, &bomb->pev->origin ) );
+		}
+		break;
+	}
+	case CCSBot::RESCUE_HOSTAGES:
+		m_me->GetChatter()->EscortingHostages();
+		break;
+	case CCSBot::GUARD_HOSTAGES:
+		m_me->GetChatter()->GuardingHostages( UNDEFINED_PLACE, !m_me->IsAtHidingSpot() );
+		break;
+	case CCSBot::GUARD_HOSTAGE_RESCUE_ZONE:
+		m_me->GetChatter()->GuardingHostageEscapeZone( !m_me->IsAtHidingSpot() );
+		break;
+	}
+
+	// what do we see
+	if ( m_me->IsAttacking() )
+	{
+		if ( m_me->IsOutnumbered() )
+		{
+			// in trouble in a firefight
+			say->AppendPhrase( TheBotPhrases->GetPhrase( "Help" ) );
+			say->AttachMeme( new BotHelpMeme( place ) );
+		}
+		else
+		{
+			// battling enemies
+			say->AppendPhrase( TheBotPhrases->GetPhrase( "InCombat" ) );
+		}
+	}
+	else
+	{
+		// not in combat, start our report a little later
+		say->SetStartTime( gpGlobals->time + 2.0f );
+		float elapsed = gpGlobals->time - m_me->GetEnemyLastSeenTimestamp();
+		float deathTimestamp = m_me->GetLastEnemyDeathTimestamp();
+		if ( deathTimestamp < 10.0f && deathTimestamp >= elapsed + 0.5f )
+		{
+			// recently saw an enemy die
+			say->AppendPhrase( TheBotPhrases->GetPhrase( "EnemyDown" ) );
+		}
+		else if ( elapsed < 10.0f )
+		{
+			// recently saw an enemy
+			say->AppendPhrase( TheBotPhrases->GetPhrase( "EnemySpotted" ) );
+		}
+		else
+		{
+			// haven't seen enemies
+			say->AppendPhrase( TheBotPhrases->GetPhrase( "Clear" ) );
+		}
+	}
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+bool BotChatterInterface::NeedBackup( void )
+{
+	if ( m_needBackupInterval.IsLessThen( 10.0f ) )
+		return false;
+	m_needBackupInterval.Start();
+	if ( m_me->GetFriendsRemaining() )
+	{
+		// ask friends for help
+		BotStatement *say = new BotStatement( this, REPORT_REQUEST_HELP, 10.0f );
+
+		// where are we
+		Place place = m_me->GetPlace();
+		say->AppendPhrase( TheBotPhrases->GetPlace( place ) );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( "Help" ) );
+		say->AttachMeme( new BotHelpMeme( place ) );
+		AddStatement( say );
+	}
+	else
+	{
+		// we're all alone...
+		Scared();
+	}
+	return true;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::PinnedDown( void )
+{
+	// this is a form of "need backup"
+	if ( m_needBackupInterval.IsLessThen( 10.0f ) )
+		return;
+	m_needBackupInterval.Start();
+	BotStatement *say = new BotStatement( this, REPORT_REQUEST_HELP, 10.0f );
+
+	// where are we
+	Place place = m_me->GetPlace();
+	say->AppendPhrase( TheBotPhrases->GetPlace( place ) );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "PinnedDown" ) );
+	say->AttachMeme( new BotHelpMeme( place ) );
+	say->AddCondition( BotStatement::IS_IN_COMBAT );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::HeardNoise( const Vector *pos )
+{
+	if ( !TheCSBots()->IsRoundOver() && m_heardNoiseTimer.IsElapsed() )
+	{
+		// throttle frequency
+		m_heardNoiseTimer.Start( 20.0f );
+
+		// make rare, since many teammates may try to say this
+		if ( RANDOM_FLOAT( 0.0f, 100.0f ) < 33.0f )
+		{
+			BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 5.0f );
+			say->AppendPhrase( TheBotPhrases->GetPhrase( "HeardNoise" ) );
+			say->SetPlace( TheNavAreaGrid.GetPlace( pos ) );
+			AddStatement( say );
+		}
 	}
 }
 
-void BotChatterInterface::PlantingTheBomb( Place place )
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::KilledMyEnemy( int victimID )
+{
+	// only report if we killed the last enemy in the area
+	if ( m_me->GetNearbyEnemyCount() > 1 )
+	{
+		BotStatement *say = new BotStatement( this, REPORT_ENEMY_ACTION, 3.0f );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( "KilledMyEnemy" ) );
+		say->SetSubject( victimID );
+		AddStatement( say );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::EnemiesRemaining( void )
+{
+	// only report if we killed the last enemy in the area
+	if ( m_me->GetNearbyEnemyCount() <= 1 )
+	{
+		BotStatement *say = new BotStatement( this, REPORT_ENEMIES_REMAINING, 5.0f );
+		say->AppendPhrase( BotStatement::REMAINING_ENEMY_COUNT );
+		float time = gpGlobals->time;
+		say->SetStartTime( time + RANDOM_FLOAT( 2.0f, 4.0f ) );
+		AddStatement( say );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::Affirmative( void )
+{
+	BotStatement *say = new BotStatement( this, REPORT_ACKNOWLEDGE, 3.0f );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "Affirmative" ) );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::Negative( void )
+{
+	BotStatement *say = new BotStatement( this, REPORT_ACKNOWLEDGE, 3.0f );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "Negative" ) );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::GoingToPlantTheBomb( Place where )
+{
+	if ( TheCSBots()->IsRoundOver() || m_planInterval.IsLessThen( 10.0f ) )
+		return;
+	m_planInterval.Start();
+	BotStatement *say = new BotStatement( this, REPORT_CRITICAL_EVENT, 10.0f );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "GoingToPlantBomb" ) );
+	say->SetPlace( where );
+	say->AttachMeme( new BotFollowMeme );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::PlantingTheBomb( Place where )
 {
 	if ( !TheCSBots()->IsRoundOver() )
 	{
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_CRITICAL, 10.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "PlantingBomb" ) );
-		statement->SetPlace( place );
-		statement->AttachMeme( new BotDefendHereMeme( &m_bot->pev->origin ) );
-		AddStatement( statement );
+		BotStatement *say = new BotStatement( this, REPORT_CRITICAL_EVENT, 10.0f );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( "PlantingBomb" ) );
+		say->SetPlace( where );
+		say->AttachMeme( new BotDefendHereMeme( &m_me->pev->origin ) );
+		AddStatement( say );
 	}
 }
 
+//--------------------------------------------------------------------------------------------------------------
 void BotChatterInterface::TheyPickedUpTheBomb( void )
 {
-	if ( !TheCSBots()->IsRoundOver() && m_bot->GetGameState()->GetBombState() == CSGameState::BOMB_LOOSE )
+	if ( !TheCSBots()->IsRoundOver() && m_me->GetGameState()->GetBombState() == CSGameState::LOOSE )
 	{
-		m_bot->GetGameState()->UpdateBomber( &m_bot->pev->origin );
-		BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 10.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "TheyPickedUpTheBomb" ) );
-		statement->AttachMeme( new BotBombStatusMeme( CSGameState::BOMB_CARRIED, &m_bot->pev->origin ) );
-		AddStatement( statement );
+		// update our gamestate - use our own position for now
+		m_me->GetGameState()->UpdateBomber( &m_me->pev->origin );
+
+		// tell our teammates
+		BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 10.0f );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( "TheyPickedUpTheBomb" ) );
+		say->AttachMeme( new BotBombStatusMeme( CSGameState::MOVING, &m_me->pev->origin ) );
+		AddStatement( say );
 	}
 }
 
+//--------------------------------------------------------------------------------------------------------------
 void BotChatterInterface::SpottedBomber( CBasePlayer *bomber )
 {
-	if ( m_bot->GetGameState()->GetBombState() == CSGameState::BOMB_CARRIED )
+	if ( m_me->GetGameState()->GetBombState() == CSGameState::MOVING )
 	{
-		const Vector *position = m_bot->GetGameState()->GetBombPosition();
-		if ( position && (bomber->pev->origin - *position).LengthSquared() < 1000000.0f )
+		// if we knew where the bomber was, this is old news
+		const Vector *bomberPos = m_me->GetGameState()->GetBombPosition();
+		if ( bomberPos && (bomber->pev->origin - *bomberPos).LengthSquared() < 1000000.0f )
 			return;
 	}
-	m_bot->GetGameState()->UpdateBomber( &bomber->pev->origin );
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 10.0f );
+
+	// update our gamestate
+	m_me->GetGameState()->UpdateBomber( &bomber->pev->origin );
+
+	// tell our teammates
+	BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 10.0f );
+
+	// where is the bomber
 	Place place = TheNavAreaGrid.GetPlace( &bomber->pev->origin );
-	statement->AppendPhrase( TheBotPhrases->GetPlace( place ) );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "SpottedBomber" ) );
-	statement->SetSubject( bomber->entindex() );
-	statement->AttachMeme( new BotBombStatusMeme( CSGameState::BOMB_CARRIED, &bomber->pev->origin ) );
-	AddStatement( statement );
+	say->AppendPhrase( TheBotPhrases->GetPlace( place ) );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "SpottedBomber" ) );
+	say->SetSubject( bomber->entindex() );
+	say->AttachMeme( new BotBombStatusMeme( CSGameState::MOVING, &bomber->pev->origin ) );
+	AddStatement( say );
 }
 
+//--------------------------------------------------------------------------------------------------------------
 void BotChatterInterface::SpottedLooseBomb( CBaseEntity *bomb )
 {
-	if ( TheCSBots()->IsRoundOver() || m_bot->GetGameState()->GetBombState() == CSGameState::BOMB_LOOSE )
+	if ( TheCSBots()->IsRoundOver() )
 		return;
-	m_bot->GetGameState()->UpdateLooseBomb( &bomb->pev->origin );
-	if ( !m_looseBombTimer.IsElapsed() )
+
+	// if we already know the bomb is loose, this is old news
+	if ( m_me->GetGameState()->GetBombState() == CSGameState::LOOSE )
 		return;
-	m_looseBombTimer.Start( 10.0f );
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 10.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPlace( TheNavAreaGrid.GetPlace( &bomb->pev->origin ) ) );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "SpottedLooseBomb" ) );
+
+	// update our gamestate
+	m_me->GetGameState()->UpdateLooseBomb( &bomb->pev->origin );
+	if ( !m_spottedLooseBombTimer.IsElapsed() )
+		return;
+
+	// throttle frequency
+	m_spottedLooseBombTimer.Start( 10.0f );
+
+	// tell our teammates
+	BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 10.0f );
+
+	// where is the bomb
+	say->AppendPhrase( TheBotPhrases->GetPlace( TheNavAreaGrid.GetPlace( &bomb->pev->origin ) ) );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "SpottedLooseBomb" ) );
 	if ( TheCSBots()->GetLooseBomb() )
-		statement->AttachMeme( new BotBombStatusMeme( CSGameState::BOMB_LOOSE, &bomb->pev->origin ) );
-	AddStatement( statement );
+		say->AttachMeme( new BotBombStatusMeme( CSGameState::LOOSE, &bomb->pev->origin ) );
+	AddStatement( say );
 }
 
+//--------------------------------------------------------------------------------------------------------------
 void BotChatterInterface::GuardingLooseBomb( CBaseEntity *bomb )
 {
 	if ( TheCSBots()->IsRoundOver() )
 		return;
-	m_bot->GetGameState()->UpdateLooseBomb( &bomb->pev->origin );
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 10.0f );
-	statement->AppendPhrase( TheBotPhrases->GetPlace( TheNavAreaGrid.GetPlace( &bomb->pev->origin ) ) );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "GuardingLooseBomb" ) );
+
+	// update our gamestate
+	m_me->GetGameState()->UpdateLooseBomb( &bomb->pev->origin );
+
+	// tell our teammates
+	BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 10.0f );
+
+	// where is the bomb
+	say->AppendPhrase( TheBotPhrases->GetPlace( TheNavAreaGrid.GetPlace( &bomb->pev->origin ) ) );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "GuardingLooseBomb" ) );
 	if ( TheCSBots()->GetLooseBomb() )
-		statement->AttachMeme( new BotBombStatusMeme( CSGameState::BOMB_LOOSE, &bomb->pev->origin ) );
-	AddStatement( statement );
+		say->AttachMeme( new BotBombStatusMeme( CSGameState::LOOSE, &bomb->pev->origin ) );
+	AddStatement( say );
 }
 
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::RequestBombLocation( void )
+{
+	// only ask once per round
+	if ( m_requestedBombLocation )
+		return;
+	m_requestedBombLocation = true;
+
+	// tell our teammates
+	BotStatement *say = new BotStatement( this, REPORT_REQUEST_INFORMATION, 10.0f );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "WhereIsTheBomb" ) );
+	say->AttachMeme( new BotWhereBombMeme );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::BombsiteClear( int zoneIndex )
+{
+	const CCSBotManager::Zone *zone = TheCSBots()->GetZone( zoneIndex );
+	if ( zone )
+	{
+		BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 10.0f );
+		say->AppendPhrase( TheBotPhrases->GetPlace( TheNavAreaGrid.GetPlace( &zone->m_center ) ) );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( "BombsiteClear" ) );
+		say->AttachMeme( new BotBombsiteStatusMeme( zoneIndex, 0 ) );
+		AddStatement( say );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::FoundPlantedBomb( int zoneIndex )
+{
+	const CCSBotManager::Zone *zone = TheCSBots()->GetZone( zoneIndex );
+	if ( zone )
+	{
+		BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 3.0f );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( "PlantedBombPlace" ) );
+		say->SetPlace( TheNavAreaGrid.GetPlace( &zone->m_center ) );
+		say->AttachMeme( new BotBombsiteStatusMeme( zoneIndex, 1 ) );
+		AddStatement( say );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::Scared( void )
+{
+	if ( m_scaredInterval.IsLessThen( 10.0f ) )
+		return;
+	m_scaredInterval.Start();
+	BotStatement *say = new BotStatement( this, REPORT_EMOTE, 1.0f );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "ScaredEmote" ) );
+	say->AddCondition( BotStatement::IS_IN_COMBAT );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
 void BotChatterInterface::CelebrateWin( void )
 {
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_EMOTE, 15.0f );
+	BotStatement *say = new BotStatement( this, REPORT_EMOTE, 15.0f );
+
+	// wait a bit before speaking
 	float time = gpGlobals->time;
-	statement->SetStartTime( time + RANDOM_FLOAT( 2.0f, 5.0f ) );
+	say->SetStartTime( time + RANDOM_FLOAT( 2.0f, 5.0f ) );
 	float roundTime = TheCSBots()->GetElapsedRoundTime();
 	const char *phrase = NULL;
-	if ( m_bot->GetFriendsRemaining() )
+	if ( m_me->GetFriendsRemaining() )
 	{
 		if ( roundTime >= 45.0f )
 		{
@@ -1296,264 +1897,130 @@ void BotChatterInterface::CelebrateWin( void )
 	else
 		phrase = "WonRoundQuickly";
 	if ( phrase )
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( phrase ) );
-	AddStatement( statement );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( phrase ) );
+	AddStatement( say );
 }
 
-void BotChatterInterface::OnDeath( void )
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::AnnouncePlan( const char *phraseName, Place where )
 {
-	if ( m_statementList && m_statementList->m_isSpeaking )
+	if ( !TheCSBots()->IsRoundOver() )
 	{
-		bool canSpeak = true;
-		if ( cv_bot_chatter.string )
-		{
-			int mode = toupper( static_cast<unsigned char>(cv_bot_chatter.string[0]) );
-			canSpeak = mode != 'R' && mode != 'O';
-		}
-		if ( canSpeak )
-		{
-			static const BotPhrase *pain = TheBotPhrases->GetPhrase( "pain" );
-			if ( pain )
-			{
-				const BotProfile *profile = m_bot->GetProfile();
-				m_bot->Radio( pain->GetSpeakable( profile->GetVoiceBank(), NULL ), NULL, static_cast<short>(profile->GetVoicePitch()), true );
-				m_bot->GetChatter()->ResetRadioSilenceDuration();
-			}
-		}
+		BotStatement *say = new BotStatement( this, REPORT_MY_PLAN, 10.0f );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( phraseName ) );
+		say->SetPlace( where );
+
+		// wait at least a short time after round start
+		float roundStart = TheCSBots()->GetRoundStartTimestamp();
+		say->SetStartTime( roundStart + RANDOM_FLOAT( 2.0f, 3.0f ) );
+		AddStatement( say );
 	}
-	Reset();
 }
 
-bool BotStatement::Update( void )
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::GuardingHostages( Place where, bool isPlan )
 {
-	CCSBot *bot = GetOwner();
-	if ( bot->GetFriendsRemaining() == 0 && m_type != BOT_STATEMENT_EMOTE )
-		return false;
-	if ( !m_isSpeaking )
-	{
-		m_isSpeaking = true;
-		m_speakingStartTime = gpGlobals->time;
-	}
-	if ( m_currentPhrase >= 0 && m_phrase[m_currentPhrase].context == ACCUMULATE_ENEMIES )
-	{
-		int count = std::min( bot->GetNearbyEnemyCount(), bot->GetEnemiesRemaining() );
-		if ( count > 3 || gpGlobals->time - m_speakingStartTime > 2.0f )
-			m_nextPhraseTime = 0.0f;
-	}
-	if ( gpGlobals->time <= m_nextPhraseTime )
-		return true;
-	if ( ++m_currentPhrase == m_phraseCount )
-	{
-		if ( m_meme )
-			m_meme->Transmit( bot );
-		return false;
-	}
-
-	const BotPhrase *phrase = NULL;
-	if ( m_phrase[m_currentPhrase].isPhrase )
-		phrase = m_phrase[m_currentPhrase].phrase;
-	else
-	{
-		switch ( m_phrase[m_currentPhrase].context )
-		{
-		case CURRENT_ENEMY_COUNT:
-		{
-			int enemies = std::min( bot->GetNearbyEnemyCount(), bot->GetEnemiesRemaining() );
-			int friends = std::min( bot->GetNearbyFriendCount(), bot->GetFriendsRemaining() );
-			if ( enemies - 1 > friends )
-			{
-				phrase = TheBotPhrases->GetPhrase( "Help" );
-				m_meme = new BotHelpMeme( UNDEFINED_PLACE );
-			}
-			else if ( enemies > 1 )
-			{
-				phrase = TheBotPhrases->GetPhrase( "EnemySpotted" );
-				phrase->SetCountCriteria( enemies );
-			}
-			break;
-		}
-		case REMAINING_ENEMY_COUNT:
-		{
-			unsigned int remaining = bot->GetEnemiesRemaining();
-			if ( remaining <= 3 )
-			{
-				static const char *speak[] = { "NoEnemiesLeft", "OneEnemyLeft", "TwoEnemiesLeft", "ThreeEnemiesLeft" };
-				phrase = TheBotPhrases->GetPhrase( speak[remaining] );
-			}
-			break;
-		}
-		case SHORT_DELAY:
-		{
-			float time = gpGlobals->time;
-			m_nextPhraseTime = time + RANDOM_FLOAT( 0.1f, 0.5f );
-			return true;
-		}
-		case LONG_DELAY:
-		{
-			float time = gpGlobals->time;
-			m_nextPhraseTime = time + RANDOM_FLOAT( 1.0f, 2.0f );
-			return true;
-		}
-		case ACCUMULATE_ENEMIES:
-			m_nextPhraseTime = 100000000.0f;
-			return true;
-		}
-	}
-	if ( phrase == NULL )
-	{
-		m_nextPhraseTime = 0.0f;
-		return true;
-	}
-
-	float duration;
-	if ( cv_bot_chatter.string && toupper( static_cast<unsigned char>(cv_bot_chatter.string[0]) ) == 'R' )
-	{
-		if ( phrase->GetRadioEquivalent() != EVENT_INVALID )
-		{
-			bot->GetChatter()->ResetRadioSilenceDuration();
-			bot->SendRadioMessage( phrase->GetRadioEquivalent() );
-			duration = 2.0f;
-		}
-		else
-		{
-			m_nextPhraseTime = 0.0f;
-			return true;
-		}
-	}
-	else
-	{
-		phrase->SetPlaceCriteria( m_place );
-		const BotProfile *profile = bot->GetProfile();
-		const char *speakable = phrase->GetSpeakable( profile->GetVoiceBank(), &duration );
-		if ( phrase->IsPlace() )
-		{
-			if ( TheBotPhrases->GetPlaceStatementInterval( phrase->GetID() ) < 20.0f )
-			{
-				m_nextPhraseTime = gpGlobals->time + duration + 0.1f;
-				return true;
-			}
-			TheBotPhrases->ResetPlaceStatementInterval( phrase->GetID() );
-		}
-		if ( speakable )
-		{
-			bot->Radio( speakable, NULL, static_cast<short>(profile->GetVoicePitch()), false );
-			bot->GetChatter()->ResetRadioSilenceDuration();
-			bot->StartVoiceFeedback( duration + 1.0f );
-		}
-		else if ( phrase->GetRadioEquivalent() != EVENT_INVALID )
-		{
-			bot->SendRadioMessage( phrase->GetRadioEquivalent() );
-			bot->GetChatter()->ResetRadioSilenceDuration();
-			duration = 2.0f;
-		}
-		else
-			m_nextPhraseTime = 0.0f;
-	}
-	m_nextPhraseTime = gpGlobals->time + duration + 0.1f;
-	return true;
-}
-
-void BotChatterInterface::ReportingIn( void )
-{
-	BotStatement *statement = new BotStatement( this, BOT_STATEMENT_INFORMATION, 10.0f );
-	Place place = m_bot->GetPlace();
-	statement->AppendPhrase( TheBotPhrases->GetPlace( place ) );
-	switch ( m_bot->GetTask() )
-	{
-	case CCSBot::TASK_PLANT_BOMB:
-		m_bot->GetChatter()->GoingToPlantTheBomb( UNDEFINED_PLACE );
-		break;
-	case CCSBot::TASK_DEFUSE_BOMB:
-	{
-		BotStatement *defusing = new BotStatement( m_bot->GetChatter(), BOT_STATEMENT_SAY, 3.0f );
-		defusing->AppendPhrase( TheBotPhrases->GetPhrase( "DefusingBomb" ) );
-		m_bot->GetChatter()->AddStatement( defusing );
-		break;
-	}
-	case CCSBot::TASK_GUARD_LOOSE_BOMB:
-	{
-		CBaseEntity *bomb = TheCSBots()->GetLooseBomb();
-		if ( bomb )
-		{
-			statement->AppendPhrase( TheBotPhrases->GetPhrase( "GuardingLooseBomb" ) );
-			statement->AttachMeme( new BotBombStatusMeme( CSGameState::BOMB_LOOSE, &bomb->pev->origin ) );
-		}
-		break;
-	}
-	case CCSBot::TASK_RESCUE_HOSTAGES:
-		m_bot->GetChatter()->EscortingHostages();
-		break;
-	case CCSBot::TASK_GUARD_HOSTAGES:
-		m_bot->GetChatter()->GuardingHostages( UNDEFINED_PLACE, !m_bot->IsAtHidingSpot() );
-		break;
-	case CCSBot::TASK_GUARD_HOSTAGE_RESCUE_ZONE:
-		m_bot->GetChatter()->GuardingHostageEscapeZone( !m_bot->IsAtHidingSpot() );
-		break;
-	}
-
-	if ( m_bot->IsAttacking() )
-	{
-		if ( m_bot->IsOutnumbered() )
-		{
-			statement->AppendPhrase( TheBotPhrases->GetPhrase( "Help" ) );
-			statement->AttachMeme( new BotHelpMeme( place ) );
-		}
-		else
-			statement->AppendPhrase( TheBotPhrases->GetPhrase( "InCombat" ) );
-	}
-	else
-	{
-		statement->SetStartTime( gpGlobals->time + 2.0f );
-		float elapsed = gpGlobals->time - m_bot->GetEnemyLastSeenTimestamp();
-		float deathTimestamp = m_bot->GetLastEnemyDeathTimestamp();
-		if ( deathTimestamp < 10.0f && deathTimestamp >= elapsed + 0.5f )
-			statement->AppendPhrase( TheBotPhrases->GetPhrase( "EnemyDown" ) );
-		else if ( elapsed < 10.0f )
-			statement->AppendPhrase( TheBotPhrases->GetPhrase( "EnemySpotted" ) );
-		else
-			statement->AppendPhrase( TheBotPhrases->GetPhrase( "Clear" ) );
-	}
-	AddStatement( statement );
-}
-
-void BotFollowMeme::Interpret( CCSBot *sender, CCSBot *receiver ) const
-{
-	if ( receiver->IsRogue() || receiver->IsBusy() )
+	if ( TheCSBots()->IsRoundOver() || m_planInterval.IsLessThen( 20.0f ) )
 		return;
-	PathCost cost( receiver, SAFEST_ROUTE );
-	CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &sender->pev->origin );
-	float distance = NavAreaTravelDistance( receiver->GetLastKnownArea(), area, cost );
-	if ( distance >= 0.0f && distance <= 1000.0f )
+	if ( isPlan )
+		AnnouncePlan( "GoingToGuardHostages", where );
+	else
+		Say( "GuardingHostages" );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::GuardingHostageEscapeZone( bool isPlan )
+{
+	if ( TheCSBots()->IsRoundOver() || m_planInterval.IsLessThen( 20.0f ) )
+		return;
+	if ( isPlan )
+		AnnouncePlan( "GoingToGuardHostageEscapeZone", UNDEFINED_PLACE );
+	else
+		Say( "GuardingHostageEscapeZone" );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::HostagesBeingTaken( void )
+{
+	if ( !TheCSBots()->IsRoundOver() )
 	{
-		receiver->Follow( sender );
-		BotStatement *statement = new BotStatement( receiver->GetChatter(), BOT_STATEMENT_SAY, 3.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "CoveringFriend" ) );
-		receiver->GetChatter()->AddStatement( statement );
+		BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 3.0f );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( "HostagesBeingTaken" ) );
+		say->AttachMeme( new BotHostageBeingTakenMeme );
+		AddStatement( say );
 	}
 }
 
-void BotDefendHereMeme::Interpret( CCSBot *, CCSBot *receiver ) const
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::HostagesTaken( void )
 {
-	if ( receiver->IsRogue() || receiver->IsBusy() )
+	if ( !TheCSBots()->IsRoundOver() )
+	{
+		BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 3.0f );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( "HostagesTaken" ) );
+		AddStatement( say );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::TalkingToHostages( void )
+{
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::EscortingHostages( void )
+{
+	if ( TheCSBots()->IsRoundOver() || !m_escortingHostageTimer.IsElapsed() )
 		return;
-	Place place = TheNavAreaGrid.GetPlace( &m_position );
-	const Vector *spot = NULL;
-	if ( place )
-		spot = FindRandomHidingSpot( receiver, place, receiver->IsSniper() );
-	if ( spot )
+
+	// throttle frequency
+	m_escortingHostageTimer.Start( 10.0f );
+	BotStatement *say = new BotStatement( this, REPORT_MY_PLAN, 5.0f );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "EscortingHostages" ) );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::HostageDown( void )
+{
+	if ( !TheCSBots()->IsRoundOver() )
 	{
-		receiver->SetTask( CCSBot::TASK_HOLD_POSITION );
-		receiver->SetTaskEntity( NULL );
-		receiver->Hide( spot, -1.0f, false );
+		BotStatement *say = new BotStatement( this, REPORT_INFORMATION, 3.0f );
+		say->AppendPhrase( TheBotPhrases->GetPhrase( "HostageDown" ) );
+		AddStatement( say );
 	}
-	else
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::Encourage( const char *phraseName, float repeatInterval, float lifetime )
+{
+	if ( m_encourageTimer.IsElapsed() )
 	{
-		receiver->SetTask( CCSBot::TASK_HOLD_POSITION );
-		receiver->SetTaskEntity( NULL );
-		CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &m_position );
-		receiver->Hide( area, -1.0f, 750.0f, false );
-		BotStatement *statement = new BotStatement( receiver->GetChatter(), BOT_STATEMENT_SAY, 3.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "Affirmative" ) );
-		receiver->GetChatter()->AddStatement( statement );
+		Say( phraseName, lifetime );
+		m_encourageTimer.Start( repeatInterval );
 	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::KilledFriend( void )
+{
+	BotStatement *say = new BotStatement( this, REPORT_KILLED_FRIEND, 2.0f );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "KilledFriend" ) );
+
+	// give them time to react
+	float time = gpGlobals->time;
+	say->SetStartTime( time + RANDOM_FLOAT( 0.5f, 1.0f ) );
+	AddStatement( say );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void BotChatterInterface::FriendlyFire( void )
+{
+	BotStatement *say = new BotStatement( this, REPORT_FRIENDLY_FIRE, 1.0f );
+	say->AppendPhrase( TheBotPhrases->GetPhrase( "FriendlyFire" ) );
+
+	// give them time to react
+	float time = gpGlobals->time;
+	say->SetStartTime( time + RANDOM_FLOAT( 0.3f, 0.5f ) );
+	AddStatement( say );
 }

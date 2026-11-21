@@ -6,24 +6,26 @@
 class BuyPresetEditPanel;
 namespace vgui2 { class Button; class Label; class TextEntry; }
 
+enum { NUM_PRESET_CHOICES = 5 };
+
 class CBuyPresetEditMenu : public CCSCareerBaseMenu
 {
 public:
-	CBuyPresetEditMenu( vgui2::Panel* parent );
-	~CBuyPresetEditMenu() override;
-	void Update();
-	void SetDirty();
+	CBuyPresetEditMenu( vgui2::Panel *parent );
+	virtual ~CBuyPresetEditMenu( void );
+	void Update( void );
+	void SetDirty( void );
 
 private:
-	void FinishEditingWeaponSet();
-	void UpdateButtons();
-	void OnCommand( const char* command ) override;
-	void ApplySchemeSettings( vgui2::IScheme* scheme ) override;
-	void EditFallback( int index );
-	void DeleteWeaponSet();
+	void FinishEditingWeaponSet( void );
+	void UpdateButtons( void );
+	virtual void OnCommand( const char *command );
+	virtual void ApplySchemeSettings( vgui2::IScheme *pScheme );
+	void EditFallback( int fallbackIndex );
+	void DeleteWeaponSet( void );
 
-	vgui2::TextEntry* m_pPresetName;
-	BuyPresetEditPanel* m_pChoicePanel[5];
+	vgui2::TextEntry *m_pPresetName;
+	BuyPresetEditPanel *m_pChoicePanel[NUM_PRESET_CHOICES];
 	int m_numValidChoices;
 	int m_selectedIndex;
 	Color m_selectedFgColor;
@@ -34,8 +36,8 @@ private:
 	Color m_alternateBgColor;
 	WeaponSet m_weaponSet;
 	BuyPreset m_originalBuyPreset;
-	vgui2::Button* m_pAcceptButton;
-	vgui2::Label* m_pTitleLabel;
+	vgui2::Button *m_pAcceptButton;
+	vgui2::Label *m_pTitleLabel;
 	bool m_isDirty;
 };
 

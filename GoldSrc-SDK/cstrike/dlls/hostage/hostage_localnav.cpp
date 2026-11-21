@@ -1,6 +1,24 @@
+/*** 
+*
+*	Copyright (c) 1996-2001, Valve LLC. All rights reserved.
+*	
+*	This product contains software technology licensed from Id 
+*	Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc. 
+*	All Rights Reserved.
+*
+*   Use, distribution, and modification of this source code and/or resulting
+*   object code is restricted to non-commercial enhancements to products from
+*   Valve LLC.  All other use, distribution, or modification is prohibited
+*   without written permission from Valve LLC.
+*
+****/
+
 #include "hostage_localnav.h"
 #include <math.h>
 #include <string.h>
+
+
+float CLocalNav::s_flStepSize;
 
 EHANDLE CLocalNav::queue[20];
 int CLocalNav::qptr;
@@ -8,514 +26,802 @@ int CLocalNav::tot_inqueue;
 float CLocalNav::nodeval;
 float CLocalNav::flNextCvarCheck;
 float CLocalNav::flLastThinkTime;
+
 EHANDLE CLocalNav::hostages[20];
 int CLocalNav::tot_hostages;
-float CLocalNav::s_flStepSize;
 
 #if defined( _MSC_VER )
 #pragma warning( suppress : 26495 )
 #endif
-CLocalNav::CLocalNav( CHostage *owner )
+CLocalNav::CLocalNav( CHostage *pOwner )
 {
-	m_pOwner = owner;
+	m_pOwner = pOwner;
 	m_pTargetEnt = NULL;
+
 	m_nodeArr = new localnode_t[100];
+
 	if ( tot_hostages <= 19 )
-		hostages[tot_hostages++] = owner;
+	{
+		hostages[tot_hostages] = pOwner;
+		tot_hostages++;
+	}
 }
 
-CLocalNav::~CLocalNav()
+
+CLocalNav::~CLocalNav( void )
 {
 	delete[] m_nodeArr;
 }
 
-void CLocalNav::Reset()
-{
-	flNextCvarCheck = flLastThinkTime = 0;
-	tot_inqueue = 0;
-	nodeval = 0;
-	qptr = 0;
-	tot_hostages = 0;
-}
 
-void CLocalNav::HostagePrethink()
+node_index_t CLocalNav::AddNode( node_index_t nindexParent, Vector &vecLoc, int offsetX, int offsetY, byte bDepth )
 {
-	for ( int i = 0; i < tot_hostages; ++i )
-	{
-		if ( hostages[i] )
-			GetClassPtr( (CHostage *)hostages[i]->pev )->PreThink();
-	}
-}
+	localnode_t *nodeNew;
 
-void CLocalNav::Think()
-{
-	static cvar_t *sv_stepsize;
-	if ( gpGlobals->time >= flNextCvarCheck )
-	{
-		if ( !sv_stepsize )
-			sv_stepsize = CVAR_GET_POINTER( "sv_stepsize" );
-		flNextCvarCheck = gpGlobals->time + 1;
-		s_flStepSize = sv_stepsize ? sv_stepsize->value : 18;
-	}
-	float elapsed = gpGlobals->time - flLastThinkTime;
-	flLastThinkTime = gpGlobals->time;
-	HostagePrethink();
-	nodeval -= elapsed * 250;
-	if ( nodeval < 0 )
-		nodeval = 0;
-	else if ( nodeval > 17 )
-		return;
-	if ( !tot_inqueue )
-		return;
-	EHANDLE callback;
-	callback = NULL;
-	for ( ;; )
-	{
-		callback = queue[qptr];
-		if ( callback || tot_inqueue <= 0 )
-			break;
-		if ( ++qptr == 20 )
-			qptr = 0;
-		if ( --tot_inqueue == 0 )
-		{
-			callback = NULL;
-			break;
-		}
-	}
-	if ( callback )
-	{
-		CHostage *hostage = GetClassPtr( (CHostage *)callback->pev );
-		if ( ++qptr == 20 )
-			qptr = 0;
-		--tot_inqueue;
-		hostage->NavReady();
-	}
-}
-
-void CLocalNav::RequestNav( CHostage *caller )
-{
-	if ( nodeval > 17 || tot_inqueue != 0 )
-	{
-		if ( tot_inqueue <= 19 )
-		{
-			int index = qptr;
-			for ( int i = 0; i < tot_inqueue; ++i )
-			{
-				if ( GetClassPtr( (CHostage *)queue[index]->pev ) == caller )
-					return;
-				if ( ++index == 20 )
-					index = 0;
-			}
-			queue[index] = caller;
-			++tot_inqueue;
-		}
-	}
-	else
-		caller->NavReady();
-}
-
-node_index_t CLocalNav::AddNode( node_index_t parent, Vector &position, int offsetX, int offsetY, byte depth )
-{
 	if ( m_nindexAvailableNode == 100 )
 		return -1;
-	localnode_t *node = &m_nodeArr[m_nindexAvailableNode];
-	node->vecLoc = position;
-	node->bDepth = depth;
-	node->fSearched = FALSE;
-	node->nindexParent = parent;
-	node->offsetX = offsetX;
-	node->offsetY = offsetY;
+
+	nodeNew = GetNode( m_nindexAvailableNode );
+
+	nodeNew->vecLoc = vecLoc;
+	nodeNew->offsetX = offsetX;
+	nodeNew->offsetY = offsetY;
+	nodeNew->bDepth = bDepth;
+	nodeNew->fSearched = FALSE;
+	nodeNew->nindexParent = nindexParent;
+
 	return m_nindexAvailableNode++;
 }
 
+
+inline localnode_t *CLocalNav::GetNode( node_index_t nindex )
+{
+	return &m_nodeArr[nindex];
+}
+
+
 node_index_t CLocalNav::NodeExists( int offsetX, int offsetY )
 {
-	for ( int i = m_nindexAvailableNode - 1; i != -1; --i )
+	node_index_t nindexCurrent;
+	localnode_t *nodeCurrent;
+
+	nindexCurrent = m_nindexAvailableNode - 1;
+	nodeCurrent = GetNode( m_nindexAvailableNode );
+
+	while ( nindexCurrent != -1 )
 	{
-		if ( m_nodeArr[i].offsetX == offsetX && m_nodeArr[i].offsetY == offsetY )
-			return i;
+		nodeCurrent--;
+
+		if ( nodeCurrent->offsetX == offsetX && nodeCurrent->offsetY == offsetY )
+			return nindexCurrent;
+
+		nindexCurrent--;
 	}
+
 	return -1;
 }
 
-void CLocalNav::AddPathNodes( node_index_t source, int noMonsters )
+
+void CLocalNav::AddPathNodes( node_index_t nindexSource, int fNoMonsters )
 {
-	AddPathNode( source, 1, 0, noMonsters );
-	AddPathNode( source, -1, 0, noMonsters );
-	AddPathNode( source, 0, 1, noMonsters );
-	AddPathNode( source, 0, -1, noMonsters );
-	AddPathNode( source, 1, 1, noMonsters );
-	AddPathNode( source, 1, -1, noMonsters );
-	AddPathNode( source, -1, 1, noMonsters );
-	AddPathNode( source, -1, -1, noMonsters );
+	AddPathNode( nindexSource, 1, 0, fNoMonsters );
+	AddPathNode( nindexSource, -1, 0, fNoMonsters );
+	AddPathNode( nindexSource, 0, 1, fNoMonsters );
+	AddPathNode( nindexSource, 0, -1, fNoMonsters );
+	AddPathNode( nindexSource, 1, 1, fNoMonsters );
+	AddPathNode( nindexSource, 1, -1, fNoMonsters );
+	AddPathNode( nindexSource, -1, 1, fNoMonsters );
+	AddPathNode( nindexSource, -1, -1, fNoMonsters );
 }
 
-void CLocalNav::AddPathNode( node_index_t source, int offsetX, int offsetY, int noMonsters )
+
+void CLocalNav::AddPathNode( node_index_t nindexSource, int offsetX, int offsetY, int fNoMonsters )
 {
-	Vector start, destination;
-	byte depth;
-	if ( source == -1 )
+	int bDepth;
+	Vector vecSource;
+	Vector vecDest;
+	int offsetXAbs;
+	int offsetYAbs;
+
+	if ( nindexSource == -1 )
 	{
-		start = m_vecStartingLoc;
-		destination = start + Vector( offsetX * 26.0f, offsetY * 26.0f, 0 );
-		depth = 1;
+		vecSource = m_vecStartingLoc;
+		vecDest = vecSource + Vector( offsetX * 26.0f, offsetY * 26.0f, 0 );
+
+		bDepth = 1;
 	}
 	else
 	{
-		localnode_t *node = &m_nodeArr[source];
-		int x = node->offsetX + offsetX;
-		int y = node->offsetY + offsetY;
-		if ( NodeExists( x, y ) != -1 )
+		localnode_t *nodeSource;
+		localnode_t *nodeCurrent;
+		node_index_t nindexCurrent;
+
+		nodeSource = GetNode( nindexSource );
+
+		offsetXAbs = nodeSource->offsetX + offsetX;
+		offsetYAbs = nodeSource->offsetY + offsetY;
+
+		if ( NodeExists( offsetXAbs, offsetYAbs ) != -1 )
 			return;
-		start = node->vecLoc;
-		destination = start + Vector( offsetX * 26.0f, offsetY * 26.0f, 0 );
-		for ( int i = m_nindexAvailableNode - 1; i != -1; --i )
+
+		vecSource = nodeSource->vecLoc;
+		vecDest = vecSource + Vector( offsetX * 26.0f, offsetY * 26.0f, 0 );
+
+		nindexCurrent = m_nindexAvailableNode - 1;
+		nodeCurrent = GetNode( m_nindexAvailableNode );
+
+		while ( nindexCurrent != -1 )
 		{
-			localnode_t *nearby = &m_nodeArr[i];
-			if ( abs( nearby->offsetX - x ) <= 1 && abs( nearby->offsetY - y ) <= 1 )
+			nodeCurrent--;
+
+			if ( abs( nodeCurrent->offsetX - offsetXAbs ) <= 1 &&
+				abs( nodeCurrent->offsetY - offsetYAbs ) <= 1 &&
+				PathTraversable( nodeCurrent->vecLoc, vecDest, fNoMonsters ) )
 			{
-				if ( PathTraversable( nearby->vecLoc, destination, noMonsters ) )
-				{
-					source = i;
-					node = nearby;
-				}
+				nodeSource = nodeCurrent;
+				nindexSource = nindexCurrent;
+			}
+
+			nindexCurrent--;
+		}
+		vecSource = nodeSource->vecLoc;
+		bDepth = nodeSource->bDepth + 1;
+		offsetX = offsetXAbs;
+		offsetY = offsetYAbs;
+	}
+	if ( PathTraversable( vecSource, vecDest, fNoMonsters ) )
+	{
+		AddNode( nindexSource, vecDest, offsetX, offsetY, bDepth );
+	}
+}
+
+
+node_index_t CLocalNav::GetBestNode( Vector &vecOrigin, Vector &vecDest )
+{
+	node_index_t nindexCurrent;
+	localnode_t *nodeCurrent;
+	node_index_t nindexBest;
+	float flBestVal;
+
+	nindexBest = -1;
+	flBestVal = 1000000.0f;
+
+	nodeCurrent = m_nodeArr;
+
+	for ( nindexCurrent = 0; nindexCurrent < m_nindexAvailableNode; nindexCurrent++, nodeCurrent++ )
+	{
+		float flCurrentVal;
+		float flDistFromStart;
+		float flDistToDest;
+		float flZDiff;
+
+		if ( nodeCurrent->fSearched != TRUE )
+		{
+			flDistFromStart = nodeCurrent->bDepth * 26.0;
+
+			flDistToDest = ( nodeCurrent->vecLoc - vecDest ).Length();
+
+			flZDiff = nodeCurrent->vecLoc.z - vecDest.z;
+			flZDiff = fabs( flZDiff );
+
+			flZDiff = flZDiff <= s_flStepSize ? 1.0f : 1.25f;
+
+			flCurrentVal = ( flDistToDest + flDistFromStart ) * flZDiff;
+
+			if ( flBestVal > flCurrentVal )
+			{
+				flBestVal = flCurrentVal;
+				nindexBest = nindexCurrent;
 			}
 		}
-		start = node->vecLoc;
-		depth = node->bDepth + 1;
-		offsetX = x;
-		offsetY = y;
 	}
-	if ( PathTraversable( start, destination, noMonsters ) )
-		AddNode( source, destination, offsetX, offsetY, depth );
+
+	return nindexBest;
 }
 
-node_index_t CLocalNav::GetBestNode( Vector &, Vector &destination )
+
+int CLocalNav::SetupPathNodes( node_index_t nindex, Vector *vecNodes, int fNoMonsters )
 {
-	float bestCost = 1000000.0f;
-	node_index_t best = -1;
-	for ( int i = 0; i < m_nindexAvailableNode; ++i )
+	node_index_t nCurrentIndex;
+	int nNodeCount;
+
+	nNodeCount = 0;
+	nCurrentIndex = nindex;
+
+	while ( nCurrentIndex != -1 )
 	{
-		localnode_t *node = &m_nodeArr[i];
-		if ( node->fSearched )
-			continue;
-		float distFromStart = node->bDepth * 26.0;
-		float zDiff = node->vecLoc.z - destination.z;
-		float distToDest = (node->vecLoc - destination).Length();
-		float scale = fabs( zDiff ) <= s_flStepSize ? 1.0f : 1.25f;
-		float cost = (distToDest + distFromStart) * scale;
-		if ( bestCost > cost )
-		{
-			bestCost = cost;
-			best = i;
-		}
+		localnode_t *nodeCurrent;
+		Vector vecCurrentLoc;
+
+		nodeCurrent = GetNode( nCurrentIndex );
+		vecCurrentLoc = nodeCurrent->vecLoc;
+
+		vecNodes[nNodeCount] = vecCurrentLoc;
+		nNodeCount++;
+
+		nCurrentIndex = nodeCurrent->nindexParent;
 	}
-	return best;
+
+	return nNodeCount;
 }
 
-node_index_t CLocalNav::FindDirectPath( Vector &start, Vector &destination, float targetRadius, int noMonsters )
+
+int CLocalNav::GetFurthestTraversableNode( Vector &vecStartingLoc, Vector *vecNodes, int nTotalNodes, int fNoMonsters )
 {
-	Vector direction = (destination - start).Normalize();
-	Vector actualDestination = destination - direction * targetRadius;
-	if ( !PathTraversable( start, actualDestination, noMonsters ) )
-		return -1;
-	m_nindexAvailableNode = 0;
-	Vector position = start;
-	node_index_t parent = -1;
-	while ( (position - actualDestination).Length2D() >= 26 && m_nindexAvailableNode != 100 )
+	int nCount;
+
+	for ( nCount = 0; nCount < nTotalNodes; nCount++ )
 	{
-		position = position + direction * 26;
-		parent = AddNode( parent, position, 0, 0, 0 );
-		if ( parent == -1 )
-			break;
+		if ( PathTraversable( vecStartingLoc, vecNodes[nCount], fNoMonsters ) )
+			return nCount;
 	}
-	return parent;
-}
 
-node_index_t CLocalNav::FindPath( Vector &start, Vector &destination, float targetRadius, int noMonsters )
-{
-	node_index_t result = FindDirectPath( start, destination, targetRadius, noMonsters );
-	if ( result != -1 )
-		return result;
-	m_vecStartingLoc = start;
-	m_nindexAvailableNode = 0;
-	AddPathNodes( -1, noMonsters );
-	for ( node_index_t best = GetBestNode( start, destination ); ; best = GetBestNode( start, destination ) )
-	{
-		if ( best == -1 )
-		{
-			result = -1;
-			break;
-		}
-		localnode_t *node = &m_nodeArr[best];
-		node->fSearched = TRUE;
-		float distance = (destination - node->vecLoc).Length2D();
-		if ( distance <= targetRadius || distance <= 26 )
-		{
-			result = best;
-			break;
-		}
-		if ( distance - targetRadius > (100 - m_nindexAvailableNode) * 26.0 )
-			break;
-		if ( m_nindexAvailableNode == 100 )
-			break;
-		AddPathNodes( best, noMonsters );
-		if ( m_nindexAvailableNode <= 0 )
-			break;
-	}
-	if ( m_nindexAvailableNode <= 10 ) nodeval += 2;
-	else if ( m_nindexAvailableNode <= 20 ) nodeval += 4;
-	else if ( m_nindexAvailableNode <= 30 ) nodeval += 8;
-	else if ( m_nindexAvailableNode <= 40 ) nodeval += 13;
-	else if ( m_nindexAvailableNode <= 50 ) nodeval += 19;
-	else if ( m_nindexAvailableNode <= 60 ) nodeval += 26;
-	else if ( m_nindexAvailableNode <= 70 ) nodeval += 34;
-	else if ( m_nindexAvailableNode <= 80 ) nodeval += 43;
-	else if ( m_nindexAvailableNode <= 90 ) nodeval += 53;
-	else if ( m_nindexAvailableNode <= 100 ) nodeval += 64;
-	else if ( m_nindexAvailableNode <= 110 ) nodeval += 76;
-	else if ( m_nindexAvailableNode <= 120 ) nodeval += 89;
-	else if ( m_nindexAvailableNode <= 130 ) nodeval += 103;
-	else if ( m_nindexAvailableNode <= 140 ) nodeval += 118;
-	else if ( m_nindexAvailableNode <= 150 ) nodeval += 134;
-	else if ( m_nindexAvailableNode <= 160 ) nodeval += 151;
-	else nodeval += 169;
-	return result;
-}
-
-int CLocalNav::SetupPathNodes( node_index_t index, Vector *nodes, int )
-{
-	int count = 0;
-	for ( ; index != -1; index = m_nodeArr[index].nindexParent )
-		nodes[count++] = m_nodeArr[index].vecLoc;
-	return count;
-}
-
-int CLocalNav::GetFurthestTraversableNode( Vector &start, Vector *nodes, int count, int noMonsters )
-{
-	for ( int i = 0; i < count; ++i )
-	{
-		if ( PathTraversable( start, nodes[i], noMonsters ) )
-			return i;
-	}
 	return -1;
 }
 
-BOOL CLocalNav::PathClear( Vector &source, Vector &destination, int noMonsters, TraceResult &trace )
+
+node_index_t CLocalNav::FindPath( Vector &vecStart, Vector &vecDest, float flTargetRadius, int fNoMonsters )
 {
-	TRACE_MONSTER_HULL( m_pOwner->edict(), source, destination, noMonsters, m_pOwner->edict(), &trace );
-	if ( trace.fStartSolid )
+	node_index_t nIndexBest;
+
+	nIndexBest = FindDirectPath( vecStart, vecDest, flTargetRadius, fNoMonsters );
+	if ( nIndexBest != -1 )
+	{
+		return nIndexBest;
+	}
+
+	m_vecStartingLoc = vecStart;
+
+	m_nindexAvailableNode = 0;
+	AddPathNodes( -1, fNoMonsters );
+
+	nIndexBest = GetBestNode( vecStart, vecDest );
+	while ( nIndexBest != -1 )
+	{
+		localnode_t *node;
+		Vector vecNodeLoc;
+		float flDistToDest;
+
+		node = GetNode( nIndexBest );
+		node->fSearched = TRUE;
+		vecNodeLoc = node->vecLoc;
+		flDistToDest = ( vecDest - vecNodeLoc ).Length2D();
+
+		if ( flDistToDest <= flTargetRadius )
+			break;
+
+		if ( flDistToDest <= 26 )
+			break;
+
+		if ( flDistToDest - flTargetRadius > ( 100 - m_nindexAvailableNode ) * 26.0 )
+		{
+			nIndexBest = -1;
+			break;
+		}
+
+		if ( m_nindexAvailableNode == 100 )
+		{
+			nIndexBest = -1;
+			break;
+		}
+
+		AddPathNodes( nIndexBest, fNoMonsters );
+		nIndexBest = GetBestNode( vecStart, vecDest );
+	}
+
+	if ( m_nindexAvailableNode <= 10 )
+		nodeval += 2;
+	else if ( m_nindexAvailableNode <= 20 )
+		nodeval += 4;
+	else if ( m_nindexAvailableNode <= 30 )
+		nodeval += 8;
+	else if ( m_nindexAvailableNode <= 40 )
+		nodeval += 13;
+	else if ( m_nindexAvailableNode <= 50 )
+		nodeval += 19;
+	else if ( m_nindexAvailableNode <= 60 )
+		nodeval += 26;
+	else if ( m_nindexAvailableNode <= 70 )
+		nodeval += 34;
+	else if ( m_nindexAvailableNode <= 80 )
+		nodeval += 43;
+	else if ( m_nindexAvailableNode <= 90 )
+		nodeval += 53;
+	else if ( m_nindexAvailableNode <= 100 )
+		nodeval += 64;
+	else if ( m_nindexAvailableNode <= 110 )
+		nodeval += 76;
+	else if ( m_nindexAvailableNode <= 120 )
+		nodeval += 89;
+	else if ( m_nindexAvailableNode <= 130 )
+		nodeval += 103;
+	else if ( m_nindexAvailableNode <= 140 )
+		nodeval += 118;
+	else if ( m_nindexAvailableNode <= 150 )
+		nodeval += 134;
+	else if ( m_nindexAvailableNode <= 160 )
+		nodeval += 151;
+	else
+		nodeval += 169;
+
+	return nIndexBest;
+}
+
+
+node_index_t CLocalNav::FindDirectPath( Vector &vecStart, Vector &vecDest, float flTargetRadius, int fNoMonsters )
+{
+	Vector vecActualDest;
+	Vector vecPathDir;
+	Vector vecNodeLoc;
+	node_index_t nindexLast;
+
+	vecPathDir = ( vecDest - vecStart ).Normalize();
+
+	vecActualDest = vecDest - vecPathDir * flTargetRadius;
+	if ( !PathTraversable( vecStart, vecActualDest, fNoMonsters ) )
+	{
+		return -1;
+	}
+
+	m_nindexAvailableNode = 0;
+	nindexLast = -1;
+	vecNodeLoc = vecStart;
+
+	while ( ( vecNodeLoc - vecActualDest ).Length2D() >= 26 )
+	{
+		node_index_t nindexCurrent;
+
+		vecNodeLoc = vecNodeLoc + vecPathDir * 26;
+
+		nindexCurrent = AddNode( nindexLast, vecNodeLoc, 0, 0, 0 );
+		if ( nindexCurrent == -1 )
+			break;
+
+		nindexLast = nindexCurrent;
+	}
+
+	return nindexLast;
+}
+
+
+BOOL CLocalNav::PathClear( Vector &vecOrigin, Vector &vecDest, int fNoMonsters, TraceResult &tr )
+{
+	TRACE_MONSTER_HULL( m_pOwner->edict(), vecOrigin, vecDest, fNoMonsters, m_pOwner->edict(), &tr );
+
+	if ( tr.fStartSolid )
 		return FALSE;
-	if ( trace.flFraction == 1 )
+
+	if ( tr.flFraction == 1 )
 		return TRUE;
-	if ( trace.pHit == m_pTargetEnt )
+
+	if ( tr.pHit == m_pTargetEnt )
 	{
 		m_fTargetEntHit = TRUE;
 		return TRUE;
 	}
+
 	return FALSE;
 }
 
-BOOL CLocalNav::StepTraversable( Vector &source, Vector &destination, int noMonsters, TraceResult &trace )
-{
-	Vector start = source;
-	start.z += s_flStepSize;
-	Vector end( destination.x, destination.y, start.z );
-	TRACE_MONSTER_HULL( m_pOwner->edict(), start, end, noMonsters, m_pOwner->edict(), &trace );
-	if ( trace.fStartSolid )
-		return FALSE;
-	if ( trace.flFraction != 1 )
-	{
-		if ( trace.pHit == m_pTargetEnt )
-			m_fTargetEntHit = TRUE;
-		else if ( (trace.vecEndPos - start).Length() < 1 )
-			return FALSE;
-	}
-	start = end = trace.vecEndPos;
-	end.z -= s_flStepSize;
-	TRACE_MONSTER_HULL( m_pOwner->edict(), start, end, noMonsters, m_pOwner->edict(), &trace );
-	if ( trace.fStartSolid )
-		destination = start;
-	else
-	{
-		if ( trace.flFraction != 1 && trace.pHit == m_pTargetEnt )
-			m_fTargetEntHit = TRUE;
-		destination = trace.vecEndPos;
-	}
-	return TRUE;
-}
 
-BOOL CLocalNav::StepJumpable( Vector &source, Vector &destination, int noMonsters, TraceResult &trace )
+int CLocalNav::PathTraversable( Vector &vecSource, Vector &vecDest, int fNoMonsters )
 {
-	Vector start = source;
-	start.z += s_flStepSize + 1;
-	for ( double height = s_flStepSize + 1.0; height < 40; height += 10, start.z += 10 )
+	TraceResult tr;
+	Vector vecSrcTmp;
+	Vector vecDestTmp;
+	Vector vecDir;
+	float flTotal;
+	int retval;
+
+	retval = 0;
+
+	vecSrcTmp = vecSource;
+	vecDir = ( vecDest - vecSource ).Normalize();
+	vecDir.z = 0;
+	flTotal = ( vecDest - vecSource ).Length2D();
+
+	while ( flTotal > 1 )
 	{
-		Vector end( destination.x, destination.y, start.z );
-		TRACE_MONSTER_HULL( m_pOwner->edict(), start, end, noMonsters, m_pOwner->edict(), &trace );
-		if ( trace.fStartSolid )
-			return FALSE;
-		if ( trace.flFraction != 1 )
+		if ( flTotal < s_flStepSize )
 		{
-			if ( trace.pHit == m_pTargetEnt )
-				m_fTargetEntHit = TRUE;
-			else if ( (trace.vecEndPos - start).Length2D() < 1 )
-				continue;
+			vecDestTmp = vecDest;
 		}
-		start = end = trace.vecEndPos;
-		end.z -= s_flStepSize;
-		TRACE_MONSTER_HULL( m_pOwner->edict(), start, end, noMonsters, m_pOwner->edict(), &trace );
-		if ( trace.fStartSolid )
-			destination = start;
 		else
 		{
-			if ( trace.flFraction != 1 && trace.pHit == m_pTargetEnt )
-				m_fTargetEntHit = TRUE;
-			destination = trace.vecEndPos;
+			vecDestTmp = vecSrcTmp + vecDir * s_flStepSize;
 		}
-		return TRUE;
-	}
-	return FALSE;
-}
 
-BOOL CLocalNav::SlopeTraversable( Vector &source, Vector &destination, int noMonsters, TraceResult &trace )
-{
-	Vector end = destination;
-	Vector angles = UTIL_VecToAngles( trace.vecPlaneNormal );
-	end.z = (float)(source.z + tan( (90.0 - angles.x) * M_PI / 180.0 ) * (destination - source).Length2D());
-	TRACE_MONSTER_HULL( m_pOwner->edict(), source, end, noMonsters, m_pOwner->edict(), &trace );
-	if ( trace.fStartSolid )
-		return FALSE;
-	if ( trace.flFraction != 1 )
-	{
-		if ( trace.pHit == m_pTargetEnt )
-			m_fTargetEntHit = TRUE;
-		else if ( (trace.vecEndPos - source).Length2D() < 1 )
-			return FALSE;
-	}
-	end = trace.vecEndPos;
-	Vector down = end;
-	down.z -= s_flStepSize;
-	TRACE_MONSTER_HULL( m_pOwner->edict(), end, down, noMonsters, m_pOwner->edict(), &trace );
-	if ( trace.fStartSolid )
-		destination = end;
-	else
-	{
-		if ( trace.flFraction != 1 && trace.pHit == m_pTargetEnt )
-			m_fTargetEntHit = TRUE;
-		destination = trace.vecEndPos;
-	}
-	return TRUE;
-}
-
-BOOL CLocalNav::LadderTraversable( Vector &, Vector &destination, int noMonsters, TraceResult &trace )
-{
-	Vector start = trace.vecEndPos;
-	Vector end = start;
-	end.z += 26;
-	TRACE_MONSTER_HULL( m_pOwner->edict(), start, end, noMonsters, m_pOwner->edict(), &trace );
-	if ( trace.fStartSolid )
-		return FALSE;
-	if ( trace.flFraction != 1 )
-	{
-		if ( trace.pHit == m_pTargetEnt )
-			m_fTargetEntHit = TRUE;
-		else if ( (trace.vecEndPos - start).Length() < 1 )
-			return FALSE;
-	}
-	start = trace.vecEndPos;
-	destination.z = start.z;
-	return PathTraversable( start, destination, noMonsters );
-}
-
-BOOL CLocalNav::LadderHit( Vector &, Vector &, TraceResult &trace )
-{
-	Vector angles = UTIL_VecToAngles( -trace.vecPlaneNormal );
-	Vector forward, right, up;
-	g_engfuncs.pfnAngleVectors( angles, forward, right, up );
-	Vector center = trace.vecEndPos + forward * 15;
-	if ( UTIL_PointContents( center + up * 36 ) == CONTENTS_LADDER )
-		return TRUE;
-	if ( UTIL_PointContents( center - up * 36 ) == CONTENTS_LADDER )
-		return TRUE;
-	if ( UTIL_PointContents( center + right * 16 + up * 36 ) == CONTENTS_LADDER )
-		return TRUE;
-	if ( UTIL_PointContents( center - right * 16 + up * 36 ) == CONTENTS_LADDER )
-		return TRUE;
-	if ( UTIL_PointContents( center + right * 16 - up * 36 ) == CONTENTS_LADDER )
-		return TRUE;
-	return UTIL_PointContents( center - right * 16 - up * 36 ) == CONTENTS_LADDER;
-}
-
-int CLocalNav::PathTraversable( Vector &source, Vector &destination, int noMonsters )
-{
-	Vector direction = (destination - source).Normalize();
-	direction.z = 0;
-	Vector start = source;
-	Vector end;
-	int traversable = 0;
-	float distance = (destination - source).Length2D();
-	while ( distance > 1 )
-	{
-		end = s_flStepSize <= distance ? start + direction * s_flStepSize : destination;
 		m_fTargetEntHit = FALSE;
-		TraceResult trace;
-		TRACE_MONSTER_HULL( m_pOwner->edict(), start, end, noMonsters, m_pOwner->edict(), &trace );
-		if ( trace.fStartSolid )
-			return 0;
-		if ( trace.flFraction == 1 || trace.pHit == m_pTargetEnt )
+
+		if ( PathClear( vecSrcTmp, vecDestTmp, fNoMonsters, tr ) )
 		{
-			if ( trace.flFraction != 1 )
-				m_fTargetEntHit = TRUE;
-			end = trace.vecEndPos;
-			if ( !traversable )
-				traversable = 1;
+			vecDestTmp = tr.vecEndPos;
+
+			if ( !retval )
+				retval = 1;
 		}
 		else
 		{
-			if ( !noMonsters && trace.pHit && trace.pHit->v.classname &&
-				!strcmp( STRING( trace.pHit->v.classname ), "hostage_entity" ) )
+			if ( tr.fStartSolid )
 				return 0;
-			start = trace.vecEndPos;
-			if ( trace.vecPlaneNormal.z > 0.7 )
+
+			if ( !fNoMonsters && tr.pHit )
 			{
-				if ( !SlopeTraversable( start, end, noMonsters, trace ) )
+				if ( tr.pHit->v.classname && FClassnameIs( tr.pHit, "hostage_entity" ) )
 					return 0;
-				if ( !traversable )
-					traversable = 1;
 			}
-			else if ( StepTraversable( start, end, noMonsters, trace ) )
+
+			vecSrcTmp = tr.vecEndPos;
+
+			if ( tr.vecPlaneNormal.z > 0.7 )
 			{
-				if ( !traversable )
-					traversable = 2;
+				if ( !SlopeTraversable( vecSrcTmp, vecDestTmp, fNoMonsters, tr ) )
+					return 0;
+
+				if ( !retval )
+					retval = 1;
 			}
 			else
 			{
-				if ( !StepJumpable( start, end, noMonsters, trace ) )
+				if ( StepTraversable( vecSrcTmp, vecDestTmp, fNoMonsters, tr ) )
+				{
+					if ( !retval )
+						retval = 2;
+				}
+				else if ( StepJumpable( vecSrcTmp, vecDestTmp, fNoMonsters, tr ) )
+				{
+					if ( !retval )
+						retval = 3;
+				}
+				else
+				{
 					return 0;
-				if ( !traversable )
-					traversable = 3;
+				}
 			}
 		}
-		Vector down = end;
-		down.z -= 300;
-		TRACE_MONSTER_HULL( m_pOwner->edict(), end, down, noMonsters, m_pOwner->edict(), &trace );
-		if ( !trace.fStartSolid )
+
+		Vector vecDropDest;
+
+		vecDropDest = vecDestTmp;
+		vecDropDest.z -= 300;
+
+		if ( PathClear( vecDestTmp, vecDropDest, fNoMonsters, tr ) )
 		{
-			if ( trace.flFraction == 1 )
-				return 0;
-			if ( trace.pHit == m_pTargetEnt )
-			{
-				m_fTargetEntHit = TRUE;
-				return 0;
-			}
-			end = trace.vecEndPos;
+			return 0;
 		}
-		start = end;
+
+		if ( !tr.fStartSolid )
+		{
+			vecDestTmp = tr.vecEndPos;
+		}
+
+		vecSrcTmp = vecDestTmp;
+
 		if ( m_fTargetEntHit )
 			break;
-		distance = (destination - start).Length2D();
+
+		flTotal = ( vecDest - vecSrcTmp ).Length2D();
 	}
-	destination = end;
-	return traversable;
+
+	vecDest = vecDestTmp;
+
+	return retval;
+}
+
+
+BOOL CLocalNav::SlopeTraversable( Vector &vecSource, Vector &vecDest, int fNoMonsters, TraceResult &tr )
+{
+	Vector vecSlopeEnd;
+	Vector vecDown;
+
+	vecSlopeEnd = vecDest;
+	vecSlopeEnd.z = (float)( vecSource.z + tan( ( 90.0 - UTIL_VecToAngles( tr.vecPlaneNormal ).x ) * M_PI / 180.0 ) * ( vecDest - vecSource ).Length2D() );
+
+	if ( !PathClear( vecSource, vecSlopeEnd, fNoMonsters, tr ) )
+	{
+		if ( tr.fStartSolid )
+			return FALSE;
+
+		if ( ( tr.vecEndPos - vecSource ).Length2D() < 1 )
+			return FALSE;
+	}
+
+	vecSlopeEnd = tr.vecEndPos;
+	vecDown = vecSlopeEnd;
+	vecDown.z -= s_flStepSize;
+
+	if ( !PathClear( vecSlopeEnd, vecDown, fNoMonsters, tr ) )
+	{
+		if ( tr.fStartSolid )
+		{
+			vecDest = vecSlopeEnd;
+			return TRUE;
+		}
+	}
+
+	vecDest = tr.vecEndPos;
+
+	return TRUE;
+}
+
+
+BOOL CLocalNav::LadderTraversable( Vector &vecSource, Vector &vecDest, int fNoMonsters, TraceResult &tr )
+{
+	Vector vecLadderStart;
+	Vector vecLadderDest;
+
+	vecLadderStart = tr.vecEndPos;
+	vecLadderDest = vecLadderStart;
+	vecLadderDest.z += 26;
+
+	if ( !PathClear( vecLadderStart, vecLadderDest, fNoMonsters, tr ) )
+	{
+		if ( tr.fStartSolid )
+			return FALSE;
+
+		if ( ( tr.vecEndPos - vecLadderStart ).Length() < 1 )
+			return FALSE;
+	}
+
+	vecLadderStart = tr.vecEndPos;
+	vecDest.z = vecLadderStart.z;
+
+	return PathTraversable( vecLadderStart, vecDest, fNoMonsters );
+}
+
+
+BOOL CLocalNav::StepTraversable( Vector &vecSource, Vector &vecDest, int fNoMonsters, TraceResult &tr )
+{
+	Vector vecStepStart;
+	Vector vecStepDest;
+
+	vecStepStart = vecSource;
+	vecStepStart.z += s_flStepSize;
+
+	vecStepDest = vecDest;
+	vecStepDest.z = vecStepStart.z;
+
+	if ( !PathClear( vecStepStart, vecStepDest, fNoMonsters, tr ) )
+	{
+		if ( tr.fStartSolid )
+		{
+			return FALSE;
+		}
+		if ( ( tr.vecEndPos - vecStepStart ).Length() < 1 )
+			return FALSE;
+	}
+
+	vecStepStart = tr.vecEndPos;
+	vecStepDest = vecStepStart;
+	vecStepDest.z -= s_flStepSize;
+
+	if ( !PathClear( vecStepStart, vecStepDest, fNoMonsters, tr ) )
+	{
+		if ( tr.fStartSolid )
+		{
+			vecDest = vecStepStart;
+			return TRUE;
+		}
+	}
+
+	vecDest = tr.vecEndPos;
+
+	return TRUE;
+}
+
+
+BOOL CLocalNav::StepJumpable( Vector &vecSource, Vector &vecDest, int fNoMonsters, TraceResult &tr )
+{
+	Vector vecStepStart;
+	Vector vecStepDest;
+	float flJumpHeight;
+	BOOL fJumpClear;
+
+	fJumpClear = FALSE;
+
+	flJumpHeight = s_flStepSize + 1;
+
+	vecStepStart = vecSource;
+	vecStepStart.z += flJumpHeight;
+
+	while ( flJumpHeight < 40 )
+	{
+		vecStepDest = vecDest;
+		vecStepDest.z = vecStepStart.z;
+
+		if ( !PathClear( vecStepStart, vecStepDest, fNoMonsters, tr ) )
+		{
+			if ( tr.fStartSolid )
+				break;
+
+			if ( ( tr.vecEndPos - vecStepStart ).Length2D() < 1 )
+			{
+				flJumpHeight += 10;
+				vecStepStart.z += 10;
+				continue;
+			}
+		}
+
+		fJumpClear = TRUE;
+		break;
+	}
+
+	if ( !fJumpClear )
+		return FALSE;
+
+	vecStepStart = tr.vecEndPos;
+	vecStepDest = vecStepStart;
+	vecStepDest.z -= s_flStepSize;
+
+	if ( !PathClear( vecStepStart, vecStepDest, fNoMonsters, tr ) )
+	{
+		if ( tr.fStartSolid )
+		{
+			vecDest = vecStepStart;
+			return TRUE;
+		}
+	}
+
+	vecDest = tr.vecEndPos;
+
+	return TRUE;
+}
+
+
+BOOL CLocalNav::LadderHit( Vector &vecSource, Vector &vecDest, TraceResult &tr )
+{
+	Vector vecFwd;
+	Vector vecRight;
+	Vector vecUp;
+
+	UTIL_MakeVectorsPrivate( UTIL_VecToAngles( -tr.vecPlaneNormal ), vecFwd, vecRight, vecUp );
+
+	if ( UTIL_PointContents( tr.vecEndPos + vecFwd * 15 + vecUp * 36 ) == CONTENTS_LADDER )
+		return TRUE;
+	if ( UTIL_PointContents( tr.vecEndPos + vecFwd * 15 - vecUp * 36 ) == CONTENTS_LADDER )
+		return TRUE;
+	if ( UTIL_PointContents( tr.vecEndPos + vecFwd * 15 + vecRight * 16 + vecUp * 36 ) == CONTENTS_LADDER )
+		return TRUE;
+	if ( UTIL_PointContents( tr.vecEndPos + vecFwd * 15 - vecRight * 16 + vecUp * 36 ) == CONTENTS_LADDER )
+		return TRUE;
+	if ( UTIL_PointContents( tr.vecEndPos + vecFwd * 15 + vecRight * 16 - vecUp * 36 ) == CONTENTS_LADDER )
+		return TRUE;
+	if ( UTIL_PointContents( tr.vecEndPos + vecFwd * 15 - vecRight * 16 - vecUp * 36 ) == CONTENTS_LADDER )
+		return TRUE;
+
+	return FALSE;
+}
+
+
+void CLocalNav::Think( void )
+{
+	float flElapsedTime;
+	EHANDLE hCallback;
+	static cvar_t *sv_stepsize;
+
+	if ( gpGlobals->time >= flNextCvarCheck )
+	{
+		if ( !sv_stepsize )
+		{
+			sv_stepsize = CVAR_GET_POINTER( "sv_stepsize" );
+		}
+
+		flNextCvarCheck = gpGlobals->time + 1;
+
+		if ( sv_stepsize )
+			s_flStepSize = sv_stepsize->value;
+		else
+			s_flStepSize = 18;
+	}
+
+	flElapsedTime = gpGlobals->time - flLastThinkTime;
+	flLastThinkTime = gpGlobals->time;
+
+	HostagePrethink();
+
+	nodeval -= flElapsedTime * 250;
+	if ( nodeval < 0 )
+		nodeval = 0;
+	else if ( nodeval > 17 )
+		return;
+
+	if ( !tot_inqueue )
+		return;
+
+	hCallback = NULL;
+
+	hCallback = queue[qptr];
+	while ( !hCallback && tot_inqueue > 0 )
+	{
+		qptr++;
+		if ( qptr == 20 )
+			qptr = 0;
+		tot_inqueue--;
+
+		if ( !tot_inqueue )
+		{
+			hCallback = NULL;
+			break;
+		}
+
+		hCallback = queue[qptr];
+	}
+
+	if ( hCallback )
+	{
+		CHostage *pHostage;
+
+		pHostage = GetClassPtr( (CHostage *)hCallback->pev );
+
+		if ( ++qptr == 20 )
+			qptr = 0;
+
+		tot_inqueue--;
+		pHostage->NavReady();
+	}
+}
+
+
+void CLocalNav::RequestNav( CHostage *pCaller )
+{
+	if ( nodeval <= 17 && !tot_inqueue )
+	{
+		pCaller->NavReady();
+	}
+	else
+	{
+		if ( tot_inqueue <= 19 )
+		{
+			int curr = qptr;
+			int found = FALSE;
+			for ( int i = 0; i < tot_inqueue; i++ )
+			{
+				CHostage *pQueueItem;
+
+				pQueueItem = GetClassPtr( (CHostage *)queue[curr]->pev );
+
+				if ( pQueueItem == pCaller )
+				{
+					found = TRUE;
+					break;
+				}
+
+				curr++;
+
+				if ( curr == 20 )
+					curr = 0;
+			}
+			if ( !found )
+			{
+				queue[curr] = pCaller;
+				tot_inqueue++;
+			}
+		}
+	}
+}
+
+
+void CLocalNav::Reset( void )
+{
+	flNextCvarCheck = 0;
+	flLastThinkTime = 0;
+	tot_inqueue = 0;
+	qptr = 0;
+	nodeval = 0;
+
+	tot_hostages = 0;
+}
+
+
+void CLocalNav::HostagePrethink( void )
+{
+	int iCount;
+
+	for ( iCount = 0; iCount < tot_hostages; iCount++ )
+	{
+		if ( hostages[iCount] )
+		{
+			GetClassPtr( (CHostage *)hostages[iCount]->pev )->PreThink();
+		}
+	}
 }

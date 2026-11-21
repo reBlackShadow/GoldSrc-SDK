@@ -1,3 +1,12 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose: 
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
@@ -7,47 +16,64 @@
 
 extern int gmsgBotProgress;
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Constructor
+ */
 #if defined( _MSC_VER )
 #pragma warning( suppress : 26495 )
 #endif
-CCSBot::CCSBot() : m_gameState( this ), m_chatter( this )
+CCSBot::CCSBot( void ) : m_gameState( this ), m_chatter( this )
 {
 }
 
-bool CCSBot::Initialize( const BotProfile* profile )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Prepare bot for action
+ */
+bool CCSBot::Initialize( const BotProfile *profile )
 {
+	// extend
 	CBot::Initialize( profile );
+
+	// CS bot initialization
 	m_diedLastRound = false;
-	m_morale = 1;
+	m_morale = 1;			// starting a new round makes everyone a little happy
 	m_navigationState = 0;
 	m_currentNode = NULL;
 	m_combatRange = RANDOM_FLOAT( 325.0f, 425.0f );
 	m_name[0] = '\0';
+
+	// set initial safe time guess for this map
 	m_safeTime = 5.0f * m_profile->GetAggression() + 15.0f;
 	ResetValues();
 	StartNormalProcess();
 	return true;
 }
 
-void CCSBot::ResetValues()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Reset internal data to initial state
+ */
+void CCSBot::ResetValues( void )
 {
 	m_chatter.Reset();
 	m_gameState.Reset();
-	m_nearbyPlayer = NULL;
-	m_nearbyPlayerTimestamp = 0.0f;
-	m_inhibitFollowingTimer.Invalidate();
-	m_stuck = false;
+	m_avoid = NULL;
+	m_avoidTimestamp = 0.0f;
+	m_hurryTimer.Invalidate();
+	m_isStuck = false;
 	m_stuckTimestamp = 0.0f;
 	m_nextWiggleTime = 0.0f;
 	m_nextJumpTime = 0.0f;
 	m_pathLength = 0;
 	m_pathIndex = 0;
 	m_areaEnteredTimestamp = 0.0f;
-	m_area = NULL;
+	m_currentArea = NULL;
 	m_lastKnownArea = NULL;
-	m_friendCheckTimer.Invalidate();
+	m_avoidFriendTimer.Invalidate();
 	m_isFriendInTheWay = false;
-	m_friendAvoidanceFlag = false;
+	m_isWaitingBehindFriend = false;
 	m_disposition = ENGAGE_AND_INVESTIGATE;
 	m_enemy = NULL;
 	m_isWaitingToThrowGrenade = false;
@@ -55,110 +81,136 @@ void CCSBot::ResetValues()
 	m_nearbyEnemyCount = 0;
 	m_enemyPlace = UNDEFINED_PLACE;
 	m_nearbyFriendCount = 0;
-	m_closestFriend = NULL;
-	m_closestHumanFriend = NULL;
+	m_closestVisibleFriend = NULL;
+	m_closestVisibleHumanFriend = NULL;
 	for ( int i = 0; i < BOT_MAX_CLIENTS; ++i )
 	{
-		m_playerVisibility[i].timestamp = 0.0f;
-		m_playerVisibility[i].isEnemy = false;
+		m_watchInfo[i].timestamp = 0.0f;
+		m_watchInfo[i].isEnemy = false;
 	}
-	m_enemyVisible = false;
+	m_isEnemyVisible = false;
 	m_visibleEnemyParts = 0;
-	m_lastSawEnemyTime = 0.0f;
-	m_firstNearbyEnemyTime = 0.0f;
-	m_enemyChangeTimestamp = 0.0f;
-	m_enemyDead = true;
+	m_lastSawEnemyTimestamp = 0.0f;
+	m_firstSawEnemyTimestamp = 0.0f;
+	m_currentEnemyAcquireTimestamp = 0.0f;
+	m_isLastEnemyDead = true;
 	m_attacker = NULL;
-	m_attackerTimestamp = 0.0f;
+	m_attackedTimestamp = 0.0f;
 	m_enemyDeathTimestamp = 0.0f;
-	m_lastVictimIndex = 0;
+	m_lastVictimID = 0;
 	m_isAimingAtEnemy = false;
-	m_nextFireTime = 0.0f;
-	m_lastEquipTime.Invalidate();
+	m_fireWeaponTimestamp = 0.0f;
+	m_equipTimer.Invalidate();
 	m_isFollowing = false;
 	m_leader = NULL;
-	m_followStartTime = 0.0f;
+	m_followTimestamp = 0.0f;
 	m_allowAutoFollowTime = 0.0f;
-	m_reactionWriteIndex = 0;
-	m_reactionCount = 0;
-	m_recognizedIndex = 0;
-	m_visibleBomber = NULL;
-	m_lastLookAroundTimestamp = 0.0f;
+	m_enemyQueueIndex = 0;
+	m_enemyQueueCount = 0;
+	m_enemyQueueAttendIndex = 0;
+	m_bomber = NULL;
+	m_lookAroundStateTimestamp = 0.0f;
 	m_inhibitLookAroundTimestamp = 0.0f;
-	m_desiredPitch = 0.0f;
-	m_pitchAngularVelocity = 0.0f;
-	m_desiredYaw = 0.0f;
-	m_yawAngularVelocity = 0.0f;
-	m_nextAimOffsetTime = 0.0f;
-	m_aimAccuracyTimestamp = 0.0f;
-	m_lookAtState = 0;
+	m_lookPitch = 0.0f;
+	m_lookPitchVel = 0.0f;
+	m_lookYaw = 0.0f;
+	m_lookYawVel = 0.0f;
+	m_aimOffsetTimestamp = 0.0f;
+	m_aimSpreadTimestamp = 0.0f;
+	m_lookAtSpotState = 0;
 	m_spotEncounter = NULL;
-	m_spotEncounterTimestamp = 0.0f;
-	m_peripheralVisionTimestamp = 0.0f;
-	m_velocitySampleIndex = 0;
-	m_velocitySampleCount = 0;
-	m_lastPosition = pev ? pev->origin : Vector( 0.0f, 0.0f, 0.0f );
+	m_spotCheckTimestamp = 0.0f;
+	m_peripheralTimestamp = 0.0f;
+	m_avgVelIndex = 0;
+	m_avgVelCount = 0;
+	m_lastOrigin = pev ? pev->origin : Vector( 0.0f, 0.0f, 0.0f );
 	m_lastRadioCommand = EVENT_INVALID;
-	m_radioCommandTimestamp = 0.0f;
-	m_lastSentRadioTimestamp = 0.0f;
-	m_radioSender = NULL;
+	m_lastRadioRecievedTimestamp = 0.0f;
+	m_lastRadioSentTimestamp = 0.0f;
+	m_radioSubject = NULL;
 	m_voiceEndTime = 0.0f;
 	m_hostageEscortCount = 0;
-	m_hostageEscortTimestamp = 0.0f;
+	m_hostageEscortCountTimestamp = 0.0f;
 	m_noisePosition = Vector( 0.0f, 0.0f, 0.0f );
 	m_noiseTimestamp = 0.0f;
 	m_noiseCheckTimestamp = 0.0f;
 	m_noiseTravelDistanceChecked = false;
 	m_stateTimestamp = 0.0f;
-	m_task = TASK_SEEK_AND_DESTROY;
+	m_task = SEEK_AND_DESTROY;
 	m_taskEntity = NULL;
 	m_approachPointCount = 0;
-	m_lastOrigin = Vector( 0.0f, 0.0f, 0.0f );
-	m_hidingSpotCheckCount = 0;
+	m_approachPointViewPosition = Vector( 0.0f, 0.0f, 0.0f );
+	m_checkedHidingSpotCount = 0;
 	m_isJumpCrouching = false;
 	StandUp();
 	Run();
-	m_hurryTimer.Invalidate();
-	m_ladder = NULL;
+	m_mustRunTimer.Invalidate();
+	m_pathLadder = NULL;
 	m_repathTimer.Invalidate();
 	m_huntState.m_huntArea = NULL;
+
+	// adjust morale - if we died, our morale decreased, 
+	// but if we live, no adjustement (round win/loss also adjusts morale)
 	if ( m_diedLastRound )
 		DecreaseMorale();
+
 	m_diedLastRound = false;
+
+	// IsRogue() randomly changes this
 	m_isRogue = false;
+
 	m_surpriseDelay = 0.0f;
 	m_lastPanicTime = 0.0f;
-	m_avoidEntity = NULL;
-	m_nearbyPlayer = NULL;
+
+	// even though these are EHANDLEs, they need to be NULL-ed
+	m_goalEntity = NULL;
+	m_avoid = NULL;
 	m_enemy = NULL;
+
+	// start in idle state
 	StopAttacking();
 	Idle();
 }
 
-void BotState::OnEnter( CCSBot* )
+//--------------------------------------------------------------------------------------------------------------
+void BotState::OnEnter( CCSBot * )
 {
 }
 
-void BotState::OnUpdate( CCSBot* )
+//--------------------------------------------------------------------------------------------------------------
+void BotState::OnUpdate( CCSBot * )
 {
 }
 
-void BotState::OnExit( CCSBot* )
+//--------------------------------------------------------------------------------------------------------------
+void BotState::OnExit( CCSBot * )
 {
 }
 
-void CCSBot::IncreaseMorale()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Increase morale one step
+ */
+void CCSBot::IncreaseMorale( void )
 {
 	if ( m_morale <= 2 )
 		++m_morale;
 }
 
-void CCSBot::DecreaseMorale()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Decrease morale one step
+ */
+void CCSBot::DecreaseMorale( void )
 {
 	if ( m_morale >= -2 )
 		--m_morale;
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Sets our current disposition
+ */
 void CCSBot::SetDisposition( DispositionType disposition )
 {
 	m_disposition = disposition;
@@ -166,181 +218,281 @@ void CCSBot::SetDisposition( DispositionType disposition )
 		m_ignoreEnemiesTimer.Invalidate();
 }
 
-CCSBot::DispositionType CCSBot::GetDisposition() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return our current disposition
+ */
+CCSBot::DispositionType CCSBot::GetDisposition( void ) const
 {
 	return m_ignoreEnemiesTimer.IsElapsed() ? m_disposition : IGNORE_ENEMIES;
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Ignore enemies for a short durationy
+ */
 void CCSBot::IgnoreEnemies( float duration )
 {
 	m_ignoreEnemiesTimer.Start( duration );
 }
 
-bool CCSBot::IsRogue() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if we are acting like a rogue (not listening to teammates, not doing scenario goals)
+ * @todo Account for morale
+ */
+bool CCSBot::IsRogue( void ) const
 {
 	if ( cv_bot_allow_rogues.value <= 0.0f )
 		return false;
+
+	// periodically re-evaluate our rogue status
 	if ( m_rogueTimer.IsElapsed() )
 	{
 		m_rogueTimer.Start( RANDOM_FLOAT( 10.0f, 30.0f ) );
-		float chance = (1.0f - m_profile->GetTeamwork()) * 100.0f;
-		m_isRogue = chance > RANDOM_FLOAT( 0.0f, 100.0f );
+
+		// our chance of going rogue is inversely proportional to our teamwork attribute
+		const float rogueChance = (1.0f - m_profile->GetTeamwork()) * 100.0f;
+
+		m_isRogue = rogueChance > RANDOM_FLOAT( 0.0f, 100.0f );
 	}
+
 	return m_isRogue;
 }
 
-bool CCSBot::IsSafe() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if it is the early, "safe", part of the round
+ */
+bool CCSBot::IsSafe( void ) const
 {
 	return m_safeTime > TheCSBots()->GetElapsedRoundTime();
 }
 
-bool CCSBot::IsWellPastSafe() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if it is well past the early, "safe", part of the round
+ */
+bool CCSBot::IsWellPastSafe( void ) const
 {
 	return TheCSBots()->GetElapsedRoundTime() > 1.25f * m_safeTime;
 }
 
-bool CCSBot::IsEndOfSafeTime() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if we were in the safe time last update, but not now
+ */
+bool CCSBot::IsEndOfSafeTime( void ) const
 {
 	return m_wasSafe && m_safeTime <= TheCSBots()->GetElapsedRoundTime();
 }
 
-float CCSBot::GetSafeTimeRemaining() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return the amount of "safe time" we have left
+ */
+float CCSBot::GetSafeTimeRemaining( void ) const
 {
 	return m_safeTime - TheCSBots()->GetElapsedRoundTime();
 }
 
-void CCSBot::AdjustSafeTime()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Called when enemy seen to adjust safe time for this round
+ */
+void CCSBot::AdjustSafeTime( void )
 {
 	float elapsed = TheCSBots()->GetElapsedRoundTime();
 	if ( m_safeTime > elapsed )
 		m_safeTime = elapsed - 2.0f;
 }
 
-bool CCSBot::HasNotSeenEnemyForLongTime() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if we haven't seen an enemy for "a long time"
+ */
+bool CCSBot::HasNotSeenEnemyForLongTime( void ) const
 {
-	return gpGlobals->time - m_lastSawEnemyTime > 30.0f;
+	return gpGlobals->time - m_lastSawEnemyTimestamp > 30.0f;
 }
 
-Place CCSBot::GetPlace() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Get our current radio chatter place
+ */
+Place CCSBot::GetPlace( void ) const
 {
 	return m_lastKnownArea ? m_lastKnownArea->GetPlace() : UNDEFINED_PLACE;
 }
 
-CBasePlayer* CCSBot::GetAttacker() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return last enemy that hurt us
+ */
+CBasePlayer *CCSBot::GetAttacker( void ) const
 {
 	return m_attacker && m_attacker->IsAlive() ? m_attacker : NULL;
 }
 
-bool CCSBot::IsOutnumbered() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if we are outnumbered by enemies
+ */
+bool CCSBot::IsOutnumbered( void ) const
 {
-	int friends = GetFriendsRemaining();
-	if ( m_nearbyFriendCount <= friends )
-		friends = m_nearbyFriendCount;
-	int enemies = GetEnemiesRemaining();
-	if ( m_nearbyEnemyCount <= enemies )
-		enemies = m_nearbyEnemyCount;
-	return enemies - 1 > friends;
+	return (GetNearbyFriendCount() < GetNearbyEnemyCount() - 1) ? true : false;
 }
 
-int CCSBot::OutnumberedCount() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return number of enemies we are outnumbered by
+ */
+int CCSBot::OutnumberedCount( void ) const
 {
-	if ( !IsOutnumbered() )
-		return 0;
-	int enemies = GetEnemiesRemaining();
-	if ( m_nearbyEnemyCount <= enemies )
-		enemies = m_nearbyEnemyCount;
-	int friends = GetFriendsRemaining();
-	if ( m_nearbyFriendCount <= friends )
-		friends = m_nearbyFriendCount;
-	return enemies - 1 - friends;
+	if ( IsOutnumbered() )
+		return (GetNearbyEnemyCount() - 1) - GetNearbyFriendCount();
+
+	return 0;
 }
 
-bool CCSBot::IsDoingScenario() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if we will do scenario-related tasks
+ */
+bool CCSBot::IsDoingScenario( void ) const
 {
 	return cv_bot_defer_to_human.value <= 0.0f || UTIL_HumansOnTeam( m_iTeam, true ) == 0;
 }
 
-bool CCSBot::NoticeLooseBomb() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if we noticed the bomb on the ground or on the radar (for T's only)
+ */
+bool CCSBot::NoticeLooseBomb( void ) const
 {
 	return TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB && TheCSBots()->GetLooseBomb() != NULL;
 }
 
-bool CCSBot::CanSeeLooseBomb() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if can see the bomb lying on the ground
+ */
+bool CCSBot::CanSeeLooseBomb( void ) const
 {
 	if ( TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB )
 		return false;
-	CBaseEntity* bomb = TheCSBots()->GetLooseBomb();
+	CBaseEntity *bomb = TheCSBots()->GetLooseBomb();
 	return bomb && IsVisible( &bomb->pev->origin, true );
 }
 
-bool CCSBot::CanSeePlantedBomb() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if can see the planted bomb 
+ */
+bool CCSBot::CanSeePlantedBomb( void ) const
 {
-	if ( TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB || m_gameState.GetBombState() != CSGameState::BOMB_PLANTED )
+	if ( TheCSBots()->GetScenario() != CCSBotManager::SCENARIO_DEFUSE_BOMB || m_gameState.GetBombState() != CSGameState::PLANTED )
 		return false;
-	const Vector* position = m_gameState.GetBombPosition();
+	const Vector *position = m_gameState.GetBombPosition();
 	return position && IsVisible( position, true );
 }
 
-float CCSBot::GetHidingSpotCheckTimestamp( HidingSpot* spot ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return time when given spot was last checked
+ */
+float CCSBot::GetHidingSpotCheckTimestamp( HidingSpot *spot ) const
 {
-	for ( int i = 0; i < m_hidingSpotCheckCount; ++i )
+	for ( int i = 0; i < m_checkedHidingSpotCount; ++i )
 	{
-		if ( m_hidingSpotCheck[i].spot->GetID() == spot->GetID() )
-			return m_hidingSpotCheck[i].timestamp;
+		if ( m_checkedHidingSpot[i].spot->GetID() == spot->GetID() )
+			return m_checkedHidingSpot[i].timestamp;
 	}
 	return -999999.9f;
 }
 
-void CCSBot::SetHidingSpotCheckTimestamp( HidingSpot* spot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Set the timestamp of the given spot to now.
+ * If the spot is not in the set, overwrite the least recently checked spot.
+ */
+void CCSBot::SetHidingSpotCheckTimestamp( HidingSpot *spot )
 {
-	int oldest = 0;
-	float oldestTime = gpGlobals->time + 1.0f;
-	for ( int i = 0; i < m_hidingSpotCheckCount; ++i )
+	int leastRecent = 0;
+	float leastRecentTime = gpGlobals->time + 1.0f;
+
+	for ( int i = 0; i < m_checkedHidingSpotCount; ++i )
 	{
-		if ( m_hidingSpotCheck[i].spot->GetID() == spot->GetID() )
+		// if spot is in the set, just update its timestamp
+		if ( m_checkedHidingSpot[i].spot->GetID() == spot->GetID() )
 		{
-			m_hidingSpotCheck[i].timestamp = gpGlobals->time;
+			m_checkedHidingSpot[i].timestamp = gpGlobals->time;
 			return;
 		}
-		if ( oldestTime > m_hidingSpotCheck[i].timestamp )
+
+		// keep track of least recent spot
+		if ( leastRecentTime > m_checkedHidingSpot[i].timestamp )
 		{
-			oldestTime = m_hidingSpotCheck[i].timestamp;
-			oldest = i;
+			leastRecentTime = m_checkedHidingSpot[i].timestamp;
+			leastRecent = i;
 		}
 	}
-	int index = oldest;
-	if ( m_hidingSpotCheckCount < 64 )
-		index = m_hidingSpotCheckCount++;
-	m_hidingSpotCheck[index].spot = spot;
-	m_hidingSpotCheck[index].timestamp = gpGlobals->time;
+
+	int index = leastRecent;
+	if ( m_checkedHidingSpotCount < 64 )
+		index = m_checkedHidingSpotCount++;
+	m_checkedHidingSpot[index].spot = spot;
+	m_checkedHidingSpot[index].timestamp = gpGlobals->time;
 }
 
-void CCSBot::SetEnemy( CBasePlayer* enemy )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Assign given player as our current enemy to attack
+ */
+void CCSBot::SetEnemy( CBasePlayer *enemy )
 {
-	if ( static_cast<CBaseEntity*>( m_enemy ) != enemy )
+	if ( (CBaseEntity *)m_enemy != enemy )
 	{
 		m_enemy = enemy;
-		m_enemyChangeTimestamp = gpGlobals->time;
+		m_currentEnemyAcquireTimestamp = gpGlobals->time;
 	}
 }
 
-bool CCSBot::IsHurrying() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if we are in a hurry 
+ */
+bool CCSBot::IsHurrying( void ) const
 {
-	if ( !m_inhibitFollowingTimer.IsElapsed() )
+	if ( !m_hurryTimer.IsElapsed() )
 		return true;
 	if ( TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB )
 		return TheCSBots()->IsBombPlanted();
 	return TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_RESCUE_HOSTAGES && m_iTeam == TERRORIST && m_gameState.AreAllHostagesBeingRescued();
 }
 
-void CCSBot::Walk()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Change movement speed to walking
+ */
+void CCSBot::Walk( void )
 {
-	if ( !m_hurryTimer.IsElapsed() )
-		Run();
-	else
+	if ( m_mustRunTimer.IsElapsed() )
+	{
 		CBot::Walk();
+	}
+	else
+	{
+		// must run
+		Run();
+	}
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if jump was started.
+ * This is extended from the base jump to disallow jumping when in a crouch area.
+ */
 bool CCSBot::Jump( bool mustJump )
 {
 	if ( m_lastKnownArea && (m_lastKnownArea->GetAttributes() & NAV_CROUCH) && !(m_lastKnownArea->GetAttributes() & NAV_JUMP) )
@@ -348,17 +500,21 @@ bool CCSBot::Jump( bool mustJump )
 	return CBot::Jump( mustJump );
 }
 
-void CCSBot::GetOffLadder()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Immediately jump off of our ladder, if we're on one
+ */
+void CCSBot::GetOffLadder( void )
 {
-	if ( m_ladder )
+	if ( m_pathLadder )
 	{
 		Jump( true );
-		m_pathLength = 0;
-		m_ladder = NULL;
+		DestroyPath();
 	}
 }
 
-void CCSBot::Disconnect()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::Disconnect( void )
 {
 	EndVoiceFeedback( true );
 	if ( m_process != 0 )
@@ -369,17 +525,20 @@ void CCSBot::Disconnect()
 	}
 }
 
-void CCSBot::RoundRespawn()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::RoundRespawn( void )
 {
 	CBasePlayer::RoundRespawn();
 	EndVoiceFeedback( true );
 }
 
-void CCSBot::BotDeathThink()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::BotDeathThink( void )
 {
 }
 
-void CCSBot::SpawnBot()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::SpawnBot( void )
 {
 	TheCSBots()->ValidateMapData();
 	ResetValues();
@@ -393,54 +552,58 @@ void CCSBot::SpawnBot()
 	}
 }
 
-void CCSBot::Upkeep()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Lightweight maintenance, invoked frequently
+ */
+void CCSBot::Upkeep( void )
 {
 	if ( CCSBotManager::IsLearningMap() || !IsAlive() )
 		return;
-	if ( m_isRapidFire )
+	if ( m_isRapidFiring )
 		TogglePrimaryAttack();
 	if ( !m_isAimingAtEnemy )
 	{
-		if ( m_lookAtClearIfClose && (m_lookAtPosition - pev->origin).LengthSquared() < 10000.0f )
+		if ( m_lookAtSpotClearIfClose && (m_lookAtSpot - pev->origin).LengthSquared() < 10000.0f )
 		{
-			m_lookAtState = 0;
-			m_desiredPitch = 0.0f;
-			m_desiredYaw = m_lookAheadYaw;
+			m_lookAtSpotState = 0;
+			m_lookPitch = 0.0f;
+			m_lookYaw = m_lookAheadAngle;
 		}
-		else if ( m_lookAtState == 1 )
+		else if ( m_lookAtSpotState == 1 )
 		{
 			UpdateLookAt();
-			if ( IsLookingAtPosition( &m_lookAtPosition, m_lookAtTolerance ) )
+			if ( IsLookingAtPosition( &m_lookAtSpot, m_lookAtSpotAngleTolerance ) )
 			{
-				m_lookAtState = 2;
-				m_lookAtAcquiredTimestamp = gpGlobals->time;
+				m_lookAtSpotState = 2;
+				m_lookAtSpotTimestamp = gpGlobals->time;
 			}
 		}
-		else if ( m_lookAtState == 2 )
+		else if ( m_lookAtSpotState == 2 )
 		{
 			UpdateLookAt();
-			if ( m_lookAtDuration >= 0.0f && gpGlobals->time - m_lookAtAcquiredTimestamp > m_lookAtDuration )
-				m_lookAtState = 0;
+			if ( m_lookAtSpotDuration >= 0.0f && gpGlobals->time - m_lookAtSpotTimestamp > m_lookAtSpotDuration )
+				m_lookAtSpotState = 0;
 		}
-		else if ( m_lookAtState == 0 )
+		else if ( m_lookAtSpotState == 0 )
 		{
-			m_desiredPitch = 0.0f;
-			m_desiredYaw = m_lookAheadYaw;
+			m_lookPitch = 0.0f;
+			m_lookYaw = m_lookAheadAngle;
 		}
 		float amplitude = IsUsingSniperRifle() && IsUsingScope() ? 0.5f : 2.0f;
-		m_desiredYaw += BotCOS( 33.0f * gpGlobals->time ) * amplitude;
-		m_desiredPitch += BotSIN( 13.0f * gpGlobals->time ) * amplitude;
+		m_lookYaw += BotCOS( 33.0f * gpGlobals->time ) * amplitude;
+		m_lookPitch += BotSIN( 13.0f * gpGlobals->time ) * amplitude;
 		UpdateLookAngles();
 		return;
 	}
 	UpdateAimOffset();
-	if ( static_cast<int>( m_enemy ) == 0 )
+	if ( (int)m_enemy == 0 )
 	{
 		UpdateLookAngles();
 		return;
 	}
 	float halfHeight = IsCrouching() ? 18.0f : 36.0f;
-	if ( !m_enemyVisible )
+	if ( !m_isEnemyVisible )
 		m_aimSpot = m_lastEnemyPosition;
 	else
 	{
@@ -451,7 +614,7 @@ void CCSBot::Upkeep()
 		}
 		else
 			m_aimSpot = m_enemy->pev->origin;
-		CBasePlayerWeapon* weapon = GetActiveWeapon();
+		CBasePlayerWeapon *weapon = GetActiveWeapon();
 		bool preferChest = IsUsingAWP() || IsUsingShotgun() || IsUsingMachinegun() || m_profile->GetSkill() < 0.8f ||
 			(weapon && weapon->m_flAccuracy > 0.4f && !IsUsingPistol() && !IsUsingSniperRifle());
 		if ( preferChest && IsEnemyPartVisible( CHEST ) )
@@ -485,87 +648,135 @@ void CCSBot::Upkeep()
 	}
 	m_aimSpot = m_aimSpot + m_aimOffset;
 	Vector angles = UTIL_VecToAngles( m_aimSpot - pev->origin );
-	m_desiredPitch = 360.0f - angles.x;
-	m_desiredYaw = angles.y;
+	m_lookPitch = 360.0f - angles.x;
+	m_lookYaw = angles.y;
 	UpdateLookAngles();
 }
 
-void CCSBot::ResetStuckMonitor()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Reset the stuck-checker.
+ */
+void CCSBot::ResetStuckMonitor( void )
 {
-	if ( m_stuck && IsLocalPlayerWatchingMe() && cv_bot_debug.value > 0.0f )
+	if ( m_isStuck && IsLocalPlayerWatchingMe() && cv_bot_debug.value > 0.0f )
 		EMIT_SOUND_DYN( pev->pContainingEntity, CHAN_VOICE, "buttons/bell1.wav", 1.0f, ATTN_NORM, 0, PITCH_NORM );
-	m_stuck = false;
+	m_isStuck = false;
 	m_stuckTimestamp = 0.0f;
 	m_nextJumpTime = 0.0f;
-	m_velocitySampleIndex = 0;
-	m_velocitySampleCount = 0;
+	m_avgVelIndex = 0;
+	m_avgVelCount = 0;
 	m_areaEnteredTimestamp = gpGlobals->time;
 }
 
-void CCSBot::StuckCheck()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Test if we have become stuck
+ */
+void CCSBot::StuckCheck( void )
 {
-	if ( m_stuck )
+	if ( m_isStuck )
 	{
-		if ( (pev->origin - m_stuckPosition).LengthSquared() > 75.0f * 75.0f )
+		// we are stuck - see if we have moved far enough to be considered unstuck
+		Vector delta = pev->origin - m_stuckSpot;
+
+		const float unstuckRange = 75.0f;
+		if ( delta.IsLengthGreaterThan( unstuckRange ) )
 		{
+			// we are no longer stuck
 			ResetStuckMonitor();
 			PrintIfWatched( "UN-STUCK\n" );
 		}
 	}
 	else
 	{
-		Vector displacement = pev->origin - m_lastPosition;
+		// check if we are stuck
+
+		// compute average velocity over a short period (for stuck check)
+		Vector vel = pev->origin - m_lastOrigin;
+
+		// if we are jumping, ignore Z
 		if ( IsJumping() )
-			displacement.z = 0.0f;
-		m_velocitySamples[m_velocitySampleIndex++] = displacement.Length() / g_flBotFullThinkInterval;
-		if ( m_velocitySampleIndex == 5 )
-			m_velocitySampleIndex = 0;
-		if ( m_velocitySampleCount <= 4 )
-			++m_velocitySampleCount;
+			vel.z = 0.0f;
+
+		// cannot be Length2D, or will break ladder movement (they are only Z)
+		m_avgVel[m_avgVelIndex++] = vel.Length() / g_flBotFullThinkInterval;
+
+		if ( m_avgVelIndex == 5 )
+			m_avgVelIndex = 0;
+
+		if ( m_avgVelCount <= 4 )
+		{
+			++m_avgVelCount;
+		}
 		else
 		{
-			float speed = 0.0f;
-			for ( int i = 0; i < m_velocitySampleCount; ++i )
-				speed += m_velocitySamples[i];
-			speed /= 5.0f;
-			float minimumSpeed = m_ladder ? 10.0f : 20.0f;
-			if ( speed < minimumSpeed )
+			// we have enough samples to know if we're stuck
+
+			float avgVel = 0.0f;
+			for ( int t = 0; t < m_avgVelCount; ++t )
+				avgVel += m_avgVel[t];
+
+			avgVel /= 5.0f;
+
+			// cannot make this velocity too high, or bots will get "stuck" when going down ladders
+			float stuckVel = m_pathLadder ? 10.0f : 20.0f;
+
+			if ( avgVel < stuckVel )
 			{
+				// we are stuck - note when and where we initially become stuck
 				m_stuckTimestamp = gpGlobals->time;
-				m_stuckPosition = pev->origin;
+				m_stuckSpot = pev->origin;
 				float now = gpGlobals->time;
 				m_nextJumpTime = RANDOM_FLOAT( 0.0f, 0.5f ) + now;
 				PrintIfWatched( "STUCK\n" );
 				if ( IsLocalPlayerWatchingMe() && cv_bot_debug.value > 0.0f )
 					EMIT_SOUND_DYN( pev->pContainingEntity, CHAN_VOICE, "buttons/button11.wav", 1.0f, ATTN_NORM, 0, PITCH_NORM );
-				m_stuck = true;
+				m_isStuck = true;
 			}
 		}
 	}
-	m_lastPosition = pev->origin;
+	m_lastOrigin = pev->origin;
 }
 
-void CCSBot::Wiggle()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * For getting un-stuck
+ */
+void CCSBot::Wiggle( void )
 {
 	if ( IsCrouching() )
 	{
 		ResetStuckMonitor();
 		return;
 	}
+
+	// for wiggling
 	if ( gpGlobals->time >= m_nextWiggleTime )
 	{
 		m_wiggleDirection = RANDOM_LONG( 0, 3 );
 		float now = gpGlobals->time;
 		m_nextWiggleTime = RANDOM_FLOAT( 0.5f, 1.5f ) + now;
 	}
+
 	switch ( m_wiggleDirection )
 	{
-	case 0: MoveForward(); break;
-	case 1: StrafeRight(); break;
-	case 2: MoveBackward(); break;
-	case 3: StrafeLeft(); break;
-	default: break;
+	case 0:
+		MoveForward();
+		break;
+	case 1:
+		StrafeRight();
+		break;
+	case 2:
+		MoveBackward();
+		break;
+	case 3:
+		StrafeLeft();
+		break;
+	default:
+		break;
 	}
+
 	if ( gpGlobals->time >= m_nextJumpTime && Jump( false ) )
 	{
 		float now = gpGlobals->time;
@@ -573,36 +784,42 @@ void CCSBot::Wiggle()
 	}
 }
 
+//--------------------------------------------------------------------------------------------------------------
 bool CCSBot::IsEnemyPartVisible( VisiblePartType part ) const
 {
-	return m_enemyVisible && (m_visibleEnemyParts & part) != 0;
+	return m_isEnemyVisible && (m_visibleEnemyParts & part) != 0;
 }
 
-CBasePlayer* CCSBot::FindNearbyPlayer()
+//--------------------------------------------------------------------------------------------------------------
+CBasePlayer *CCSBot::FindNearbyPlayer( void )
 {
-	CBaseEntity* entity = NULL;
+	CBaseEntity *entity = NULL;
 	Vector center = pev->origin;
 	while ( (entity = UTIL_FindEntityInSphere( entity, center, 800.0f )) != NULL )
 	{
 		if ( entity->IsPlayer() && !(entity->pev->flags & FL_FAKECLIENT) )
-			return static_cast<CBasePlayer*>( entity );
+			return (CBasePlayer *)entity;
 	}
 	return NULL;
 }
 
-CBasePlayer* CCSBot::GetImportantEnemy( bool checkVisibility ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return the closest "important" enemy for the given scenario (bomb carrier, VIP, hostage escorter)
+ */
+CBasePlayer *CCSBot::GetImportantEnemy( bool checkVisibility ) const
 {
-	CBasePlayer* closest = NULL;
+	CBasePlayer *closest = NULL;
 	float closestDistance = 1000000000.0f;
-	CCSBotManager* manager = TheCSBots();
+	CCSBotManager *manager = TheCSBots();
 	for ( int i = 1; i <= gpGlobals->maxClients; ++i )
 	{
-		CBaseEntity* entity = UTIL_PlayerByIndex( i );
+		CBaseEntity *entity = UTIL_PlayerByIndex( i );
 		if ( entity == NULL || entity->pev == NULL || FNullEnt( entity->pev ) || STRING( entity->pev->netname )[0] == '\0' )
 			continue;
 		if ( !entity->IsPlayer() || !entity->IsAlive() )
 			continue;
-		CBasePlayer* player = static_cast<CBasePlayer*>( entity );
+		CBasePlayer *player = (CBasePlayer *)entity;
 		if ( player->m_iTeam == m_iTeam || !manager->IsImportantPlayer( player ) )
 			continue;
 		float distance = (pev->origin - player->pev->origin).LengthSquared();
@@ -615,58 +832,89 @@ CBasePlayer* CCSBot::GetImportantEnemy( bool checkVisibility ) const
 	return closest;
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Pick a random zone and hide near it
+ */
 bool CCSBot::GuardRandomZone( float range )
 {
-	CCSBotManager* manager = TheCSBots();
+	CCSBotManager *manager = TheCSBots();
 	if ( manager->GetZoneCount() == 0 )
 		return false;
-	const CCSBotManager::Zone* zone = manager->GetZone( RANDOM_LONG( 0, manager->GetZoneCount() - 1 ) );
+	const CCSBotManager::Zone *zone = manager->GetZone( RANDOM_LONG( 0, manager->GetZoneCount() - 1 ) );
 	if ( zone == NULL )
 		return false;
-	CNavArea* area = manager->GetRandomAreaInZone( zone );
+	CNavArea *area = manager->GetRandomAreaInZone( zone );
 	if ( area == NULL )
 		return false;
 	Hide( area, -1.0f, range, false );
 	return true;
 }
 
-bool CCSBot::TryToRetreat()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Retreat to a nearby hiding spot, away from enemies
+ */
+bool CCSBot::TryToRetreat( void )
 {
-	const Vector* spot = FindNearbyRetreatSpot( this, 1000.0f );
-	if ( spot == NULL )
-		return false;
-	IgnoreEnemies( 10.0f );
-	float duration = RANDOM_FLOAT( 3.0f, 15.0f );
-	StandUp();
-	Run();
-	Hide( spot, duration, false );
-	PrintIfWatched( "Retreating to a safe spot!\n" );
-	return true;
+	const Vector *spot = FindNearbyRetreatSpot( this, 1000.0f );
+	if ( spot )
+	{
+		// ignore enemies for a second to give us time to hide
+		// reaching our hiding spot clears our disposition
+		IgnoreEnemies( 10.0f );
+
+		float duration = RANDOM_FLOAT( 3.0f, 15.0f );
+
+		StandUp();
+		Run();
+		Hide( spot, duration, false );
+
+		PrintIfWatched( "Retreating to a safe spot!\n" );
+
+		return true;
+	}
+
+	return false;
 }
 
-void CCSBot::UpdateHostageEscortCount()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Periodic check of hostage count in case we lost some
+ */
+void CCSBot::UpdateHostageEscortCount( void )
 {
-	if ( m_hostageEscortCount == 0 || gpGlobals->time - m_hostageEscortTimestamp < 1.0f )
+	const float updateInterval = 1.0f;
+	if ( m_hostageEscortCount == 0 || gpGlobals->time - m_hostageEscortCountTimestamp < updateInterval )
 		return;
-	m_hostageEscortTimestamp = gpGlobals->time;
+
+	m_hostageEscortCountTimestamp = gpGlobals->time;
+
+	// recount the hostages in case we lost some
 	m_hostageEscortCount = 0;
-	CBaseEntity* entity = NULL;
+
+	CBaseEntity *entity = NULL;
 	while ( (entity = UTIL_FindEntityByClassname( entity, "hostage_entity" )) != NULL )
 	{
 		if ( FNullEnt( entity->pev ) )
 			return;
-		CHostage* hostage = static_cast<CHostage*>( entity );
+		CHostage *hostage = (CHostage *)entity;
 		if ( hostage->pev->takedamage == DAMAGE_YES && hostage->IsFollowing( this ) )
 			++m_hostageEscortCount;
 	}
 }
 
-float CCSBot::GetRangeToFarthestEscortedHostage() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return euclidean distance to farthest escorted hostage.
+ * Return -1 if no hostage is following us.
+ */
+float CCSBot::GetRangeToFarthestEscortedHostage( void ) const
 {
 	float farthest = -1.0f;
 	for ( int i = 0; i < g_pHostages->m_hostageCount; ++i )
 	{
-		CHostage* hostage = g_pHostages->m_hostage[i];
+		CHostage *hostage = g_pHostages->m_hostage[i];
 		if ( hostage->pev->deadflag != DEAD_DEAD && hostage->pev->takedamage == DAMAGE_YES && hostage->IsFollowing( this ) )
 		{
 			float distance = (hostage->Center() - pev->origin).Length();
@@ -677,73 +925,101 @@ float CCSBot::GetRangeToFarthestEscortedHostage() const
 	return farthest;
 }
 
+//--------------------------------------------------------------------------------------------------------------
 class CollectRetreatSpotsFunctor
 {
 public:
 #if defined( _MSC_VER )
 #pragma warning( suppress : 26495 )
 #endif
-	CollectRetreatSpotsFunctor( CCSBot* bot, float range ) : m_bot( bot ), m_range( range ), m_count( 0 )
+	CollectRetreatSpotsFunctor( CCSBot *me, float range ) : m_me( me ), m_range( range ), m_count( 0 )
 	{
 	}
 
-	bool operator()( CNavArea* area )
+	enum { MAX_SPOTS = 256 };
+
+	bool operator()( CNavArea *area )
 	{
-		const HidingSpotList* spots = area->GetHidingSpotList();
-		for ( HidingSpotList::const_iterator spot = spots->begin(); spot != spots->end() && m_count < 256; ++spot )
+		// collect all the hiding spots in this area
+		const HidingSpotList *list = area->GetHidingSpotList();
+
+		for ( HidingSpotList::const_iterator it = list->begin(); it != list->end() && m_count < MAX_SPOTS; ++it )
 		{
-			const Vector* position = (*spot)->GetPosition();
-			if ( m_range > 0.0f && (*position - m_bot->pev->origin).LengthSquared() > m_range * m_range )
+			const Vector *position = (*it)->GetPosition();
+
+			// make sure hiding spot is in range
+			if ( m_range > 0.0f && (*position - m_me->pev->origin).LengthSquared() > m_range * m_range )
 				continue;
-			if ( IsSpotOccupied( m_bot, position ) )
+
+			// if a Player is using this hiding spot, don't consider it
+			if ( IsSpotOccupied( m_me, position ) )
 				continue;
+
+			// don't select spot if an enemy can see it
 			Vector eye = *position + Vector( 0.0f, 0.0f, 36.0f );
-			int enemyTeam = m_bot->m_iTeam == TERRORIST ? CT : TERRORIST;
+			int enemyTeam = m_me->m_iTeam == TERRORIST ? CT : TERRORIST;
 			if ( UTIL_IsVisibleToTeam( eye, enemyTeam, -1.0f ) )
 				continue;
-			CBasePlayer* closest = UTIL_GetClosestPlayer( position, NULL );
-			if ( closest && closest->m_iTeam != m_bot->m_iTeam )
+
+			// don't select spot if it is closest to an enemy
+			CBasePlayer *owner = UTIL_GetClosestPlayer( position, NULL );
+			if ( owner && owner->m_iTeam != m_me->m_iTeam )
 				continue;
+
 			m_spot[m_count++] = position;
 		}
-		return m_count != 256;
+
+		// if we've filled up, stop searching
+		return m_count != MAX_SPOTS;
 	}
 
-	const Vector* GetRandomSpot() const
-	{
-		return m_count ? m_spot[RANDOM_LONG( 0, m_count - 1 )] : NULL;
-	}
-
-private:
-	CCSBot* m_bot;
+	CCSBot *m_me;
 	float m_range;
-	const Vector* m_spot[256];
+
+	const Vector *m_spot[ MAX_SPOTS ];
 	int m_count;
 };
 
-const Vector* FindNearbyRetreatSpot( CCSBot* bot, float maxRange )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Do a breadth-first search to find a good retreat spot.
+ * Don't pick a spot that a Player is currently occupying.
+ */
+const Vector *FindNearbyRetreatSpot( CCSBot *me, float maxRange )
 {
-	CNavArea* area = bot->GetLastKnownArea();
+	CNavArea *area = me->GetLastKnownArea();
 	if ( area == NULL )
 		return NULL;
-	CollectRetreatSpotsFunctor collect( bot, maxRange );
-	SearchSurroundingAreas( area, &bot->pev->origin, collect, maxRange );
-	return collect.GetRandomSpot();
+
+	// collect spots that enemies cannot see
+	CollectRetreatSpotsFunctor collector( me, maxRange );
+	SearchSurroundingAreas( area, &me->pev->origin, collector, maxRange );
+
+	if ( collector.m_count == 0 )
+		return NULL;
+
+	// select a hiding spot at random
+	int which = RANDOM_LONG( 0, collector.m_count - 1 );
+	return collector.m_spot[ which ];
 }
 
-int GetBotFollowCount( CBasePlayer* leader )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return the number of bots following the given player
+ */
+int GetBotFollowCount( CBasePlayer *leader )
 {
 	int count = 0;
 	for ( int i = 1; i <= gpGlobals->maxClients; ++i )
 	{
-		CBaseEntity* entity = UTIL_PlayerByIndex( i );
+		CBaseEntity *entity = UTIL_PlayerByIndex( i );
 		if ( entity == NULL || entity->pev == NULL || FNullEnt( entity->pev ) || STRING( entity->pev->netname )[0] == '\0' )
 			continue;
-		CBasePlayer* player = static_cast<CBasePlayer*>( entity );
+		CBasePlayer *player = (CBasePlayer *)entity;
 		if ( !player->IsBot() || !player->IsAlive() )
 			continue;
-		CCSBot* bot = static_cast<CCSBot*>( player );
-		if ( static_cast<CBaseEntity*>( bot->m_leader ) == leader )
+		CCSBot *bot = (CCSBot *)player;
+		if ( (CBaseEntity *)bot->m_leader == leader )
 			++count;
 	}
 	return count;

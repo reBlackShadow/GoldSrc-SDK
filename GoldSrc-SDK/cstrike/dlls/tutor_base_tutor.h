@@ -46,7 +46,7 @@ enum TutorMessageKeepOldType
 
 struct TutorMessage
 {
-	char*					m_text;
+	char					*m_text;
 	unsigned char			m_priority;
 	unsigned char			m_duration;
 	TutorMessageKeepOldType	m_keepOld;
@@ -65,26 +65,26 @@ struct TutorMessage
 
 struct TutorMessageEventParam
 {
-	char*					m_data;
-	TutorMessageEventParam*	m_next;
+	char					*m_data;
+	TutorMessageEventParam	*m_next;
 };
 
 class TutorMessageEvent
 {
 public:
 	TutorMessageEvent( int mid, int duplicateID, float time, float lifetime, int priority );
-	virtual ~TutorMessageEvent();
+	virtual ~TutorMessageEvent( void );
 	bool IsActive( float time );
-	int GetPriority();
+	int GetPriority( void );
 	float GetTimeActive( float time );
 	void SetActivationTime( float time );
-	int GetID();
-	int GetDuplicateID();
-	void AddParameter( char* str );
-	char* GetNextParameter( char* buf, int buflen );
-	int GetNumParameters();
-	void SetNext( TutorMessageEvent* next );
-	TutorMessageEvent* GetNext();
+	int GetID( void );
+	int GetDuplicateID( void );
+	void AddParameter( char *str );
+	char *GetNextParameter( char *buf, int buflen );
+	int GetNumParameters( void );
+	void SetNext( TutorMessageEvent *next );
+	TutorMessageEvent *GetNext( void );
 
 protected:
 	int m_messageID;
@@ -93,42 +93,42 @@ protected:
 	float m_lifetime;
 	int m_priority;
 	int m_numParameters;
-	TutorMessageEventParam* m_paramList;
-	TutorMessageEvent* m_next;
+	TutorMessageEventParam *m_paramList;
+	TutorMessageEvent *m_next;
 };
 
 class CBaseTutor
 {
 public:
-	CBaseTutor();
-	virtual ~CBaseTutor();
+	CBaseTutor( void );
+	virtual ~CBaseTutor( void );
 
 	void StartFrame( float time );
 	virtual void TutorThink( float time ) = 0;
-	void OnEvent( GameEventType event, CBaseEntity* entity = NULL, CBaseEntity* other = NULL );
+	void OnEvent( GameEventType event, CBaseEntity *entity = NULL, CBaseEntity *other = NULL );
 	void ShotFired( Vector source, Vector target );
-	virtual void PurgeMessages() = 0;
+	virtual void PurgeMessages( void ) = 0;
 
 protected:
-	void DisplayMessageToPlayer( CBasePlayer* player, int id, const char* text, TutorMessageEvent* event );
-	void DrawLineToEntity( CBasePlayer* player, int entindex, int id );
-	void DisplayNewStateDescriptionToPlayer();
-	void CloseCurrentWindow();
-	virtual void CallEventHandler( GameEventType event, CBaseEntity* entity, CBaseEntity* other ) = 0;
-	void CheckForStateTransition( GameEventType event, CBaseEntity* entity, CBaseEntity* other );
-	virtual void ShowTutorMessage( TutorMessageEvent* event ) = 0;
-	void CalculatePathForObjective( CBaseEntity* player );
-	virtual bool IsEntityInViewOfPlayer( CBaseEntity* entity, CBasePlayer* player );
-	virtual bool IsBombsiteInViewOfPlayer( CBaseEntity* entity, CBasePlayer* player );
-	virtual bool IsEntityInBombsite( CBaseEntity* bombsite, CBaseEntity* entity );
-	virtual bool IsPlayerLookingAtPosition( Vector* origin, CBasePlayer* player );
-	virtual bool IsPlayerLookingAtEntity( CBaseEntity* entity, CBasePlayer* player );
+	void DisplayMessageToPlayer( CBasePlayer *player, int id, const char *szMessage, TutorMessageEvent *event );
+	void DrawLineToEntity( CBasePlayer *player, int entindex, int id );
+	void DisplayNewStateDescriptionToPlayer( void );
+	void CloseCurrentWindow( void );
+	virtual void CallEventHandler( GameEventType event, CBaseEntity *entity, CBaseEntity *other ) = 0;
+	void CheckForStateTransition( GameEventType event, CBaseEntity *entity, CBaseEntity *other );
+	virtual void ShowTutorMessage( TutorMessageEvent *event ) = 0;
+	void CalculatePathForObjective( CBaseEntity *player );
+	virtual bool IsEntityInViewOfPlayer( CBaseEntity *entity, CBasePlayer *player );
+	virtual bool IsBombsiteInViewOfPlayer( CBaseEntity *entity, CBasePlayer *player );
+	virtual bool IsEntityInBombsite( CBaseEntity *bombsite, CBaseEntity *entity );
+	virtual bool IsPlayerLookingAtPosition( Vector *origin, CBasePlayer *player );
+	virtual bool IsPlayerLookingAtEntity( CBaseEntity *entity, CBasePlayer *player );
 	virtual void HandleShotFired( Vector source, Vector target ) = 0;
-	virtual TutorMessage* GetTutorMessageDefinition( int id ) = 0;
+	virtual TutorMessage *GetTutorMessageDefinition( int id ) = 0;
 	bool DoMessagesHaveSameID( int id1, int id2 );
 
-	CBaseTutorStateSystem* m_stateSystem;
-	TutorMessageEvent* m_eventList;
+	CBaseTutorStateSystem *m_stateSystem;
+	TutorMessageEvent *m_eventList;
 	float m_deadAirStartTime;
 	float m_roundStartTime;
 };

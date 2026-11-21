@@ -1806,7 +1806,7 @@ BOOL HandleBuyAliasCommands( CBasePlayer* player, const char* command )
 {
 	BOOL handled = FALSE;
 	WeaponIdType weapon = WEAPON_NONE;
-	const char* failureName = BuyAliasToWeaponID( command, &weapon );
+	const char* failureName = BuyAliasToWeaponID( command, weapon );
 	if ( weapon != WEAPON_NONE )
 	{
 		handled = TRUE;

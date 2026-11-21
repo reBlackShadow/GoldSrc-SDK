@@ -5,7 +5,7 @@
 #include "bot_util.h"
 #include "tutor_cs_states.h"
 
-static char* g_TutorStateStrings[] =
+static char *g_TutorStateStrings[] =
 {
 	"#Cstrike_TutorState_Undefined",
 	"#Cstrike_TutorState_Looking_For_Hostage",
@@ -29,12 +29,12 @@ static char* g_TutorStateStrings[] =
 	"#Cstrike_TutorState_Waiting_For_Start"
 };
 
-CCSTutorStateSystem::CCSTutorStateSystem()
+CCSTutorStateSystem::CCSTutorStateSystem( void )
 {
 	m_currentState = new CCSTutorUndefinedState;
 }
 
-CCSTutorStateSystem::~CCSTutorStateSystem()
+CCSTutorStateSystem::~CCSTutorStateSystem( void )
 {
 	if ( m_currentState != NULL )
 	{
@@ -43,137 +43,197 @@ CCSTutorStateSystem::~CCSTutorStateSystem()
 	}
 }
 
-bool CCSTutorStateSystem::UpdateState( GameEventType event, CBaseEntity* entity, CBaseEntity* other )
+
+bool CCSTutorStateSystem::UpdateState( GameEventType event, CBaseEntity *entity, CBaseEntity *other )
 {
+	TutorStateType nextStateType;
+
 	if ( m_currentState == NULL )
+	{
 		m_currentState = new CCSTutorUndefinedState;
-	if ( m_currentState == NULL )
-		return false;
-	int nextStateType = m_currentState->CheckForStateTransition( event, entity, other );
-	if ( nextStateType == TUTORSTATE_UNDEFINED )
-		return false;
+	}
+
 	if ( m_currentState != NULL )
-		delete m_currentState;
-	m_currentState = NULL;
-	m_currentState = ConstructNewState( nextStateType );
-	return true;
+	{
+		nextStateType = (TutorStateType)m_currentState->CheckForStateTransition( event, entity, other );
+		if ( nextStateType != TUTORSTATE_UNDEFINED )
+		{
+			if ( m_currentState != NULL )
+			{
+				delete m_currentState;
+			}
+			m_currentState = NULL;
+
+			m_currentState = ConstructNewState( nextStateType );
+			return true;
+		}
+	}
+
+	return false;
 }
 
-char* CCSTutorStateSystem::GetCurrentStateString()
+char *CCSTutorStateSystem::GetCurrentStateString( void )
 {
 	return m_currentState != NULL ? m_currentState->GetStateString() : NULL;
 }
 
-CBaseTutorState* CCSTutorStateSystem::ConstructNewState( int stateType )
+CBaseTutorState *CCSTutorStateSystem::ConstructNewState( int stateType )
 {
+	CBaseTutorState *ret = NULL;
 	switch ( stateType )
 	{
 	case TUTORSTATE_UNDEFINED:
-		return new CCSTutorUndefinedState;
-	case TUTORSTATE_BUYTIME:
-		return new CCSTutorBuyMenuState;
+		ret = new CCSTutorUndefinedState;
+		break;
+
 	case TUTORSTATE_WAITING_FOR_START:
-		return new CCSTutorWaitingForStartState;
-	default:
-		return NULL;
+		ret = new CCSTutorWaitingForStartState;
+		break;
+
+	case TUTORSTATE_BUYTIME:
+		ret = new CCSTutorBuyMenuState;
+		break;
 	}
+
+	return ret;
 }
 
-CCSTutorUndefinedState::CCSTutorUndefinedState()
+
+CCSTutorUndefinedState::CCSTutorUndefinedState( void )
 {
 	m_type = TUTORSTATE_UNDEFINED;
 }
 
-CCSTutorUndefinedState::~CCSTutorUndefinedState()
+CCSTutorUndefinedState::~CCSTutorUndefinedState( void )
 {
 }
 
-int CCSTutorUndefinedState::CheckForStateTransition( GameEventType event, CBaseEntity* entity, CBaseEntity* other )
+int CCSTutorUndefinedState::CheckForStateTransition( GameEventType event, CBaseEntity *entity, CBaseEntity *other )
 {
+	int ret = TUTORSTATE_UNDEFINED;
+
 	if ( event == EVENT_PLAYER_SPAWNED )
-		return HandlePlayerSpawned( entity, other );
-	return TUTORSTATE_UNDEFINED;
+	{
+		ret = HandlePlayerSpawned( entity, other );
+	}
+
+	return ret;
 }
 
-char* CCSTutorUndefinedState::GetStateString()
+int CCSTutorUndefinedState::HandlePlayerSpawned( CBaseEntity *entity, CBaseEntity *other )
+{
+	if ( entity == NULL || !entity->IsPlayer() )
+	{
+		return TUTORSTATE_UNDEFINED;
+	}
+
+	CBasePlayer *localPlayer = UTIL_GetLocalPlayer();
+	if ( localPlayer == NULL )
+	{
+		return TUTORSTATE_UNDEFINED;
+	}
+
+	CBasePlayer *player = (CBasePlayer *)entity;
+	if ( player != localPlayer )
+	{
+		return TUTORSTATE_UNDEFINED;
+	}
+
+	return TUTORSTATE_WAITING_FOR_START;
+}
+
+char *CCSTutorUndefinedState::GetStateString( void )
 {
 	return NULL;
 }
 
-int CCSTutorUndefinedState::HandlePlayerSpawned( CBaseEntity* entity, CBaseEntity* )
-{
-	if ( entity == NULL || !entity->IsPlayer() )
-		return TUTORSTATE_UNDEFINED;
-	CBasePlayer* player = UTIL_GetLocalPlayer();
-	if ( player == NULL || entity != player )
-		return TUTORSTATE_UNDEFINED;
-	return TUTORSTATE_WAITING_FOR_START;
-}
 
-CCSTutorWaitingForStartState::CCSTutorWaitingForStartState()
+CCSTutorWaitingForStartState::CCSTutorWaitingForStartState( void )
 {
 	m_type = TUTORSTATE_WAITING_FOR_START;
 }
 
-CCSTutorWaitingForStartState::~CCSTutorWaitingForStartState()
+CCSTutorWaitingForStartState::~CCSTutorWaitingForStartState( void )
 {
 }
 
-int CCSTutorWaitingForStartState::CheckForStateTransition( GameEventType event, CBaseEntity* entity, CBaseEntity* other )
+int CCSTutorWaitingForStartState::CheckForStateTransition( GameEventType event, CBaseEntity *entity, CBaseEntity *other )
 {
+	int ret = TUTORSTATE_UNDEFINED;
+
 	switch ( event )
 	{
 	case EVENT_PLAYER_SPAWNED:
-		return HandlePlayerSpawned( entity, other );
+		ret = HandlePlayerSpawned( entity, other );
+		break;
 	case EVENT_BUY_TIME_START:
-		return HandleBuyTimeStart( entity, other );
-	default:
-		return TUTORSTATE_UNDEFINED;
+		ret = HandleBuyTimeStart( entity, other );
+		break;
 	}
+
+	return ret;
 }
 
-char* CCSTutorWaitingForStartState::GetStateString()
+char *CCSTutorWaitingForStartState::GetStateString( void )
 {
 	return g_TutorStateStrings[m_type];
 }
 
-int CCSTutorWaitingForStartState::HandlePlayerSpawned( CBaseEntity* entity, CBaseEntity* )
+int CCSTutorWaitingForStartState::HandlePlayerSpawned( CBaseEntity *entity, CBaseEntity *other )
 {
 	if ( entity == NULL || !entity->IsPlayer() )
+	{
 		return TUTORSTATE_UNDEFINED;
-	CBasePlayer* player = UTIL_GetLocalPlayer();
-	if ( player == NULL || entity != player )
+	}
+
+	CBasePlayer *localPlayer = UTIL_GetLocalPlayer();
+	if ( localPlayer == NULL )
+	{
 		return TUTORSTATE_UNDEFINED;
+	}
+
+	CBasePlayer *player = (CBasePlayer *)entity;
+	if ( player != localPlayer )
+	{
+		return TUTORSTATE_UNDEFINED;
+	}
+
 	return TUTORSTATE_WAITING_FOR_START;
 }
 
-int CCSTutorWaitingForStartState::HandleBuyTimeStart( CBaseEntity*, CBaseEntity* )
+int CCSTutorWaitingForStartState::HandleBuyTimeStart( CBaseEntity *entity, CBaseEntity *other )
 {
 	return TUTORSTATE_BUYTIME;
 }
 
-CCSTutorBuyMenuState::CCSTutorBuyMenuState()
+
+CCSTutorBuyMenuState::CCSTutorBuyMenuState( void )
 {
 	m_type = TUTORSTATE_BUYTIME;
 }
 
-CCSTutorBuyMenuState::~CCSTutorBuyMenuState()
+CCSTutorBuyMenuState::~CCSTutorBuyMenuState( void )
 {
 }
 
-int CCSTutorBuyMenuState::CheckForStateTransition( GameEventType event, CBaseEntity* entity, CBaseEntity* other )
+int CCSTutorBuyMenuState::CheckForStateTransition( GameEventType event, CBaseEntity *entity, CBaseEntity *other )
 {
+	int ret = TUTORSTATE_UNDEFINED;
+
 	if ( event == EVENT_ROUND_START )
-		return HandleRoundStart( entity, other );
-	return TUTORSTATE_UNDEFINED;
+	{
+		ret = HandleRoundStart( entity, other );
+	}
+
+	return ret;
 }
 
-char* CCSTutorBuyMenuState::GetStateString()
+char *CCSTutorBuyMenuState::GetStateString( void )
 {
 	return g_TutorStateStrings[m_type];
 }
 
-int CCSTutorBuyMenuState::HandleRoundStart( CBaseEntity*, CBaseEntity* )
+int CCSTutorBuyMenuState::HandleRoundStart( CBaseEntity *entity, CBaseEntity *other )
 {
 	return TUTORSTATE_WAITING_FOR_START;
 }

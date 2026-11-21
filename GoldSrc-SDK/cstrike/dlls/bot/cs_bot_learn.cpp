@@ -1,3 +1,12 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose: 
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
@@ -9,7 +18,8 @@ extern int gmsgBotProgress;
 static int currentIndex;
 static int navAreaCount;
 
-static void startProgressMeter( const char* title )
+//--------------------------------------------------------------------------------------------------------------
+static void startProgressMeter( const char *title )
 {
 	MESSAGE_BEGIN( MSG_ALL, gmsgBotProgress );
 	WRITE_BYTE( 1 );
@@ -17,26 +27,30 @@ static void startProgressMeter( const char* title )
 	MESSAGE_END();
 }
 
-static void drawProgressMeter( float progress, char* title )
+//--------------------------------------------------------------------------------------------------------------
+static void drawProgressMeter( float progress, char *title )
 {
 	MESSAGE_BEGIN( MSG_ALL, gmsgBotProgress );
 	WRITE_BYTE( 0 );
-	WRITE_BYTE( static_cast<int>( progress * 100.0f ) );
+	WRITE_BYTE( (int)(progress * 100.0f) );
 	WRITE_STRING( title );
 	MESSAGE_END();
 }
 
-void CCSBot::StartNormalProcess()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::StartNormalProcess( void )
 {
 	m_process = 0;
 }
 
-void CCSBot::StartSaveProcess()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::StartSaveProcess( void )
 {
 	m_process = 4;
 }
 
-void CCSBot::UpdateSaveProcess()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::UpdateSaveProcess( void )
 {
 	char filename[256];
 	GET_GAME_DIR( filename );
@@ -56,14 +70,15 @@ void CCSBot::UpdateSaveProcess()
 	SERVER_COMMAND( command );
 }
 
-void CCSBot::StartLearnProcess()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::StartLearnProcess( void )
 {
 	startProgressMeter( "#CZero_LearningMap" );
-	drawProgressMeter( 0.0f, const_cast<char*>( "#CZero_LearningMap" ) );
+	drawProgressMeter( 0.0f, const_cast<char *>( "#CZero_LearningMap" ) );
 	BuildLadders();
 	Vector position = pev->origin;
-	position.x = static_cast<int>( position.x / 25.0f ) * 25.0f;
-	position.y = static_cast<int>( position.y / 25.0f ) * 25.0f;
+	position.x = (int)(position.x / 25.0f) * 25.0f;
+	position.y = (int)(position.y / 25.0f) * 25.0f;
 	Vector normal;
 	if ( GetGroundHeight( &position, &position.z, &normal ) )
 	{
@@ -78,7 +93,8 @@ void CCSBot::StartLearnProcess()
 	}
 }
 
-void CCSBot::UpdateLearnProcess()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::UpdateLearnProcess( void )
 {
 	float start = g_engfuncs.pfnTime();
 	while ( g_engfuncs.pfnTime() - start < 0.5f )
@@ -91,7 +107,8 @@ void CCSBot::UpdateLearnProcess()
 	}
 }
 
-void CCSBot::StartAnalyzeAlphaProcess()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::StartAnalyzeAlphaProcess( void )
 {
 	m_process = 2;
 	m_currentAnalyzeArea = TheNavAreaList.begin();
@@ -102,10 +119,11 @@ void CCSBot::StartAnalyzeAlphaProcess()
 	ApproachAreaAnalysisPrep();
 	DestroyHidingSpots();
 	startProgressMeter( "#CZero_AnalyzingHidingSpots" );
-	drawProgressMeter( 0.0f, const_cast<char*>( "#CZero_AnalyzingHidingSpots" ) );
+	drawProgressMeter( 0.0f, const_cast<char *>( "#CZero_AnalyzingHidingSpots" ) );
 }
 
-void CCSBot::StartAnalyzeBetaProcess()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::StartAnalyzeBetaProcess( void )
 {
 	m_process = 3;
 	m_currentAnalyzeArea = TheNavAreaList.begin();
@@ -115,7 +133,8 @@ void CCSBot::StartAnalyzeBetaProcess()
 	currentIndex = 0;
 }
 
-void CCSBot::UpdateAnalyzeAlphaProcess()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::UpdateAnalyzeAlphaProcess( void )
 {
 	float start = g_engfuncs.pfnTime();
 	while ( g_engfuncs.pfnTime() - start < 0.5f )
@@ -123,20 +142,21 @@ void CCSBot::UpdateAnalyzeAlphaProcess()
 		++currentIndex;
 		if ( m_currentAnalyzeArea == TheNavAreaList.end() )
 		{
-			drawProgressMeter( 0.5f, const_cast<char*>( "#CZero_AnalyzingHidingSpots" ) );
+			drawProgressMeter( 0.5f, const_cast<char *>( "#CZero_AnalyzingHidingSpots" ) );
 			CleanupApproachAreaAnalysisPrep();
 			StartAnalyzeBetaProcess();
 			return;
 		}
-		CNavArea* area = *m_currentAnalyzeArea;
+		CNavArea *area = *m_currentAnalyzeArea;
 		area->ComputeHidingSpots();
 		area->ComputeApproachAreas();
 		++m_currentAnalyzeArea;
 	}
-	drawProgressMeter( 0.5f * (static_cast<float>( currentIndex ) / navAreaCount), const_cast<char*>( "#CZero_AnalyzingHidingSpots" ) );
+	drawProgressMeter( 0.5f * ((float)currentIndex / navAreaCount), const_cast<char *>( "#CZero_AnalyzingHidingSpots" ) );
 }
 
-void CCSBot::UpdateAnalyzeBetaProcess()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBot::UpdateAnalyzeBetaProcess( void )
 {
 	float start = g_engfuncs.pfnTime();
 	while ( g_engfuncs.pfnTime() - start < 0.5f )
@@ -144,21 +164,22 @@ void CCSBot::UpdateAnalyzeBetaProcess()
 		++currentIndex;
 		if ( m_currentAnalyzeArea == TheNavAreaList.end() )
 		{
-			drawProgressMeter( 1.0f, const_cast<char*>( "#CZero_AnalyzingApproachPoints" ) );
+			drawProgressMeter( 1.0f, const_cast<char *>( "#CZero_AnalyzingApproachPoints" ) );
 			m_process = 4;
 			return;
 		}
-		CNavArea* area = *m_currentAnalyzeArea;
+		CNavArea *area = *m_currentAnalyzeArea;
 		area->ComputeSpotEncounters();
 		area->ComputeSniperSpots();
 		++m_currentAnalyzeArea;
 	}
-	drawProgressMeter( static_cast<float>( currentIndex ) / navAreaCount * 0.5f + 0.5f, const_cast<char*>( "#CZero_AnalyzingApproachPoints" ) );
+	drawProgressMeter( (float)currentIndex / navAreaCount * 0.5f + 0.5f, const_cast<char *>( "#CZero_AnalyzingApproachPoints" ) );
 }
 
-CNavNode* CCSBot::AddNode( const Vector* position, const Vector* normal, NavDirType direction, CNavNode* parent )
+//--------------------------------------------------------------------------------------------------------------
+CNavNode *CCSBot::AddNode( const Vector *position, const Vector *normal, NavDirType direction, CNavNode *parent )
 {
-	CNavNode* node = const_cast<CNavNode*>( CNavNode::GetNode( position ) );
+	CNavNode *node = const_cast<CNavNode *>( CNavNode::GetNode( position ) );
 	bool created = false;
 	if ( node == NULL )
 	{
@@ -194,7 +215,8 @@ CNavNode* CCSBot::AddNode( const Vector* position, const Vector* normal, NavDirT
 	return node;
 }
 
-bool CCSBot::LearnStep()
+//--------------------------------------------------------------------------------------------------------------
+bool CCSBot::LearnStep( void )
 {
 	for ( ;; )
 	{
@@ -203,7 +225,7 @@ bool CCSBot::LearnStep()
 			int direction;
 			for ( direction = 0; direction < NUM_DIRECTIONS; ++direction )
 			{
-				if ( !m_currentNode->HasVisited( static_cast<NavDirType>( direction ) ) )
+				if ( !m_currentNode->HasVisited( (NavDirType)direction ) )
 					break;
 			}
 			if ( direction == NUM_DIRECTIONS )
@@ -213,16 +235,24 @@ bool CCSBot::LearnStep()
 			}
 			float halfHeight = IsCrouching() ? 18.0f : 36.0f;
 			Vector position = *m_currentNode->GetPosition();
-			int x = static_cast<int>( position.x / 25.0f );
-			int y = static_cast<int>( position.y / 25.0f );
+			int x = (int)(position.x / 25.0f);
+			int y = (int)(position.y / 25.0f);
 			switch ( direction )
 			{
-			case NORTH: --y; break;
-			case EAST: ++x; break;
-			case SOUTH: ++y; break;
-			case WEST: --x; break;
+			case NORTH:
+				--y;
+				break;
+			case EAST:
+				++x;
+				break;
+			case SOUTH:
+				++y;
+				break;
+			case WEST:
+				--x;
+				break;
 			}
-			m_currentLearnDirection = static_cast<NavDirType>( direction );
+			m_currentLearnDirection = (NavDirType)direction;
 			m_currentNode->MarkAsVisited( m_currentLearnDirection );
 			position.x = x * 25.0f;
 			position.y = y * 25.0f;
@@ -237,10 +267,10 @@ bool CCSBot::LearnStep()
 				ignore_monsters, dont_ignore_glass, pev->pContainingEntity, &trace );
 			if ( trace.flFraction != 1.0f || trace.fStartSolid )
 			{
-				entvars_t* obstacle = trace.pHit ? VARS( trace.pHit ) : NULL;
+				entvars_t *obstacle = trace.pHit ? VARS( trace.pHit ) : NULL;
 				if ( !obstacle )
 					return true;
-				const char* classname = STRING( obstacle->classname );
+				const char *classname = STRING( obstacle->classname );
 				if ( !strcmp( classname, "func_door" ) || !strcmp( classname, "func_door_rotating" ) ||
 					(!strcmp( classname, "func_breakable" ) && obstacle->takedamage == DAMAGE_YES) )
 					AddNode( &ground, &normal, m_currentLearnDirection, m_currentNode );
@@ -278,11 +308,20 @@ bool CCSBot::LearnStep()
 				Vector base = end == 0 ? (*ladder)->m_bottom : (*ladder)->m_top;
 				switch ( (*ladder)->m_dir )
 				{
-				case NORTH: base.y -= 16.0f; break;
-				case EAST: base.x += 16.0f; break;
-				case SOUTH: base.y += 16.0f; break;
-				case WEST: base.x -= 16.0f; break;
-				default: break;
+				case NORTH:
+					base.y -= 16.0f;
+					break;
+				case EAST:
+					base.x += 16.0f;
+					break;
+				case SOUTH:
+					base.y += 16.0f;
+					break;
+				case WEST:
+					base.x -= 16.0f;
+					break;
+				default:
+					break;
 				}
 				for ( int point = -1; point < 8; ++point )
 				{
@@ -292,14 +331,22 @@ bool CCSBot::LearnStep()
 						float distance = point > 3 ? 50.0f : 25.0f;
 						switch ( point % 4 )
 						{
-						case NORTH: position.y -= distance; break;
-						case EAST: position.x += distance; break;
-						case SOUTH: position.y += distance; break;
-						case WEST: position.x -= distance; break;
+						case NORTH:
+							position.y -= distance;
+							break;
+						case EAST:
+							position.x += distance;
+							break;
+						case SOUTH:
+							position.y += distance;
+							break;
+						case WEST:
+							position.x -= distance;
+							break;
 						}
 					}
-					position.x = static_cast<int>( position.x / 25.0f ) * 25.0f;
-					position.y = static_cast<int>( position.y / 25.0f ) * 25.0f;
+					position.x = (int)(position.x / 25.0f) * 25.0f;
+					position.y = (int)(position.y / 25.0f) * 25.0f;
 					position.z += 25.0f;
 					Vector normal;
 					if ( !GetGroundHeight( &position, &position.z, &normal ) )

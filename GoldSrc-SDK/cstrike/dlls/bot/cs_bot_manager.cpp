@@ -1,3 +1,12 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose: 
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
@@ -20,7 +29,8 @@ bool CCSBotManager::m_isMapDataLoaded = false;
 bool CCSBotManager::m_isLearningMap = false;
 bool CCSBotManager::m_isAnalysisRequested = false;
 
-void UTIL_DrawBox( Extent* extent, int lifetime, int red, int green, int blue )
+//--------------------------------------------------------------------------------------------------------------
+void UTIL_DrawBox( Extent *extent, int lifetime, int red, int green, int blue )
 {
 	const Vector corner[8] =
 	{
@@ -47,9 +57,9 @@ void UTIL_DrawBox( Extent* extent, int lifetime, int red, int green, int blue )
 				move = true;
 			}
 			UTIL_DrawBeamPoints( corner[previous - 1], corner[next - 1], lifetime,
-				static_cast<byte>( red ), static_cast<byte>( green ), static_cast<byte>( blue ) );
+				(byte)red, (byte)green, (byte)blue );
 			UTIL_DrawBeamPoints( corner[next - 1], corner[previous - 1], lifetime,
-				static_cast<byte>( red ), static_cast<byte>( green ), static_cast<byte>( blue ) );
+				(byte)red, (byte)green, (byte)blue );
 		}
 		else
 		{
@@ -59,10 +69,12 @@ void UTIL_DrawBox( Extent* extent, int lifetime, int red, int green, int blue )
 	}
 }
 
+//--------------------------------------------------------------------------------------------------------------
+// Constructor
 #if defined( _MSC_VER )
 #pragma warning( suppress : 26495 )
 #endif
-CCSBotManager::CCSBotManager()
+CCSBotManager::CCSBotManager( void )
 {
 	m_zoneCount = 0;
 	m_flNextCVarCheck = 0.0f;
@@ -83,13 +95,13 @@ CCSBotManager::CCSBotManager()
 	TheBotProfiles->FindVoiceBankIndex( "BotChatter.db" );
 
 	int length;
-	const char* packList = g_engfuncs.pfnIsCareerMatch() ? "MissionPacks/BotPackList.db" : "BotPackList.db";
-	char* data = reinterpret_cast<char*>( LOAD_FILE_FOR_ME( const_cast<char*>( packList ), &length ) );
+	const char *packList = g_engfuncs.pfnIsCareerMatch() ? "MissionPacks/BotPackList.db" : "BotPackList.db";
+	char *data = reinterpret_cast<char *>( LOAD_FILE_FOR_ME( const_cast<char *>( packList ), &length ) );
 	if ( data != NULL )
 	{
-		for ( const char* cursor = SharedParse( data ); cursor != NULL; cursor = SharedParse( cursor ) )
+		for ( const char *cursor = SharedParse( data ); cursor != NULL; cursor = SharedParse( cursor ) )
 		{
-			char* filename = CloneString( SharedGetToken() );
+			char *filename = CloneString( SharedGetToken() );
 			TheBotProfiles->Init( filename );
 			delete[] filename;
 		}
@@ -100,12 +112,16 @@ CCSBotManager::CCSBotManager()
 		TheBotProfiles->Init( "BotProfile.db" );
 	}
 
-	const BotProfileManager::VoiceBankList* banks = TheBotProfiles->GetVoiceBanks();
+	const BotProfileManager::VoiceBankList *banks = TheBotProfiles->GetVoiceBanks();
 	for ( unsigned int bank = 1; bank < banks->size(); ++bank )
 		TheBotPhrases->Initialize( (*banks)[bank], bank );
 }
 
-void CCSBotManager::StartFrame()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Called each frame
+ */
+void CCSBotManager::StartFrame( void )
 {
 	CBotManager::StartFrame();
 	MonitorBotCVars();
@@ -116,26 +132,40 @@ void CCSBotManager::StartFrame()
 	}
 }
 
-void CCSBotManager::RestartRound()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Invoked when a new round begins
+ */
+void CCSBotManager::RestartRound( void )
 {
+	// extend
 	CBotManager::RestartRound();
+
 	m_looseBomb = NULL;
 	m_looseBombArea = NULL;
 	m_isBombPlanted = false;
-	m_earliestBombPlantTimestamp = gpGlobals->time + RANDOM_FLOAT( 10.0f, 30.0f );
+	m_earliestBombPlantTimestamp = gpGlobals->time + RANDOM_FLOAT( 10.0f, 30.0f ); // 60
 	m_bombDefuser = NULL;
 	m_editCmd = EDIT_NONE;
 	ResetRadioMessageTimestamps();
 	m_lastSeenEnemyTimestamp = -9999.9f;
 	m_roundStartTimestamp = gpGlobals->time + CVAR_GET_FLOAT( "mp_freezetime" );
-	m_isDefenseRushing = RANDOM_FLOAT( 0.0f, 100.0f ) <= 33.3f;
+
+	// randomly decide if defensive team wants to "rush" as a whole
+	const float defenseRushChance = 33.3f;	// 25.0f;
+	m_isDefenseRushing = (RANDOM_FLOAT( 0.0f, 100.0f ) <= defenseRushChance) ? true : false;
+
 	TheBotPhrases->OnRoundRestart();
 	m_isRoundOver = false;
 	m_isRespawnStarted = false;
 	m_canRespawn = true;
 }
 
-void CCSBotManager::ServerActivate()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Invoked when a map has just been loaded
+ */
+void CCSBotManager::ServerActivate( void )
 {
 	DestroyNavigationMap();
 	m_isMapDataLoaded = false;
@@ -150,12 +180,14 @@ void CCSBotManager::ServerActivate()
 	TheBotPhrases->OnMapChange();
 }
 
-void CCSBotManager::ServerDeactivate()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBotManager::ServerDeactivate( void )
 {
 	m_bServerActive = false;
 }
 
-void CCSBotManager::ValidateMapData()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBotManager::ValidateMapData( void )
 {
 	if ( m_isMapDataLoaded || !UTIL_IsGame( "czero" ) )
 		return;
@@ -173,11 +205,11 @@ void CCSBotManager::ValidateMapData()
 
 	for ( int i = 1; i < gpGlobals->maxEntities; ++i )
 	{
-		CBaseEntity* entity = CBaseEntity::Instance( INDEXENT( i ) );
+		CBaseEntity *entity = CBaseEntity::Instance( INDEXENT( i ) );
 		if ( entity == NULL )
 			continue;
 
-		const char* classname = STRING( entity->pev->classname );
+		const char *classname = STRING( entity->pev->classname );
 		bool isZone = false;
 		bool legacy = false;
 		if ( FStrEq( classname, "func_bomb_target" ) )
@@ -227,7 +259,7 @@ void CCSBotManager::ValidateMapData()
 
 	if ( m_zoneCount == 0 && m_scenario == SCENARIO_RESCUE_HOSTAGES )
 	{
-		CBaseEntity* spawn = NULL;
+		CBaseEntity *spawn = NULL;
 		while ( (spawn = UTIL_FindEntityByClassname( spawn, "info_player_start" )) != NULL && !FNullEnt( spawn->pev ) )
 		{
 			if ( m_zoneCount >= ARRAYSIZE( m_zone ) )
@@ -262,7 +294,7 @@ void CCSBotManager::ValidateMapData()
 		zone.m_extent.hi.z += 50.0f;
 		for ( NavAreaList::const_iterator iter = TheNavAreaList.begin(); iter != TheNavAreaList.end(); ++iter )
 		{
-			const Extent* extent = (*iter)->GetExtent();
+			const Extent *extent = (*iter)->GetExtent();
 			if ( extent->hi.x >= zone.m_extent.lo.x && zone.m_extent.hi.x >= extent->lo.x &&
 				extent->hi.y >= zone.m_extent.lo.y && zone.m_extent.hi.y >= extent->lo.y &&
 				extent->hi.z >= zone.m_extent.lo.z && zone.m_extent.hi.z >= extent->lo.z )
@@ -275,7 +307,8 @@ void CCSBotManager::ValidateMapData()
 	}
 }
 
-void CCSBotManager::MonitorBotCVars()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBotManager::MonitorBotCVars( void )
 {
 	if ( cv_bot_nav_edit.value != 0.0f )
 	{
@@ -291,7 +324,11 @@ void CCSBotManager::MonitorBotCVars()
 	}
 }
 
-void CCSBotManager::MaintainBotQuota()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Keep a minimum quota of bots in the game
+ */
+void CCSBotManager::MaintainBotQuota( void )
 {
 	if ( m_isLearningMap )
 		return;
@@ -307,7 +344,7 @@ void CCSBotManager::MaintainBotQuota()
 	if ( cv_bot_auto_vacate.value > 0.0f )
 		--available;
 	quota = min( quota, available );
-	CHalfLifeMultiplay* rules = static_cast<CHalfLifeMultiplay*>( g_pGameRules );
+	CHalfLifeMultiplay *rules = (CHalfLifeMultiplay *)g_pGameRules;
 	if ( UTIL_BotsInGame() < quota )
 	{
 		if ( !rules->TeamFull( TERRORIST ) || !rules->TeamFull( CT ) )
@@ -349,19 +386,22 @@ void CCSBotManager::MaintainBotQuota()
 	}
 }
 
-BOOL CCSBotManager::ClientCommand( CBasePlayer* player, const char* )
+//--------------------------------------------------------------------------------------------------------------
+BOOL CCSBotManager::ClientCommand( CBasePlayer *player, const char * )
 {
 	if ( player != NULL && UTIL_GetLocalPlayer() != NULL )
 		UTIL_GetLocalPlayer();
 	return FALSE;
 }
 
-void CCSBotManager::AddServerCommand( const char* command )
+//--------------------------------------------------------------------------------------------------------------
+void CCSBotManager::AddServerCommand( const char *command )
 {
-	g_engfuncs.pfnAddServerCommand( const_cast<char*>( command ), Bot_ServerCommand );
+	g_engfuncs.pfnAddServerCommand( const_cast<char *>( command ), Bot_ServerCommand );
 }
 
-void CCSBotManager::AddServerCommands()
+//--------------------------------------------------------------------------------------------------------------
+void CCSBotManager::AddServerCommands( void )
 {
 	static bool firstTime = true;
 	if ( !firstTime )
@@ -413,14 +453,18 @@ void CCSBotManager::AddServerCommands()
 	AddServerCommand( "bot_nav_check_consistency" );
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Process the "bot_add" console command
+ */
 bool CCSBotManager::BotAddCommand( BotProfileTeamType team, bool isFromConsole )
 {
 	if ( m_isLearningMap || g_engfuncs.pfnCheckParm( "-nobots", NULL ) != 0 )
 		return false;
-	const BotProfile* profile;
+	const BotProfile *profile;
 	if ( isFromConsole && CMD_ARGC() > 1 )
 	{
-		bool career = g_pGameRules != NULL && static_cast<CHalfLifeMultiplay*>( g_pGameRules )->IsCareer();
+		bool career = g_pGameRules != NULL && ((CHalfLifeMultiplay *)g_pGameRules)->IsCareer();
 		if ( UTIL_IsNameTaken( CMD_ARGV( 1 ), career ) )
 		{
 			CONSOLE_ECHO( "Error - %s is already in the game.\n", CMD_ARGV( 1 ) );
@@ -471,11 +515,12 @@ bool CCSBotManager::BotAddCommand( BotProfileTeamType team, bool isFromConsole )
 	return true;
 }
 
-bool CCSBotManager::AddBot( const BotProfile* profile, BotProfileTeamType requestedTeam )
+//--------------------------------------------------------------------------------------------------------------
+bool CCSBotManager::AddBot( const BotProfile *profile, BotProfileTeamType requestedTeam )
 {
 	if ( !UTIL_IsGame( "czero" ) )
 		return false;
-	CHalfLifeMultiplay* rules = static_cast<CHalfLifeMultiplay*>( g_pGameRules );
+	CHalfLifeMultiplay *rules = (CHalfLifeMultiplay *)g_pGameRules;
 	TeamName team = UNASSIGNED;
 	if ( requestedTeam == BOT_TEAM_T )
 		team = TERRORIST;
@@ -500,7 +545,7 @@ bool CCSBotManager::AddBot( const BotProfile* profile, BotProfileTeamType reques
 		CONSOLE_ECHO( "Could not add bot to the game: Team is stacked (to disable this check, set mp_limitteams and mp_autoteambalance to zero and restart the round).\n" );
 		return false;
 	}
-	CCSBot* bot = CreateBot<CCSBot>( profile );
+	CCSBot *bot = CreateBot<CCSBot>( profile );
 	if ( bot == NULL )
 		return false;
 	ClientPutInServer( bot->edict() );
@@ -520,27 +565,32 @@ bool CCSBotManager::AddBot( const BotProfile* profile, BotProfileTeamType reques
 	return false;
 }
 
-void CCSBotManager::ClientDisconnect( CBasePlayer* player )
+//--------------------------------------------------------------------------------------------------------------
+void CCSBotManager::ClientDisconnect( CBasePlayer *player )
 {
 	if ( player == NULL || !player->IsBot() )
 		return;
-	static_cast<CCSBot*>( player )->Disconnect();
-	edict_t* entity = player->edict();
+	((CCSBot *)player)->Disconnect();
+	edict_t *entity = player->edict();
 	if ( player->pev->classname != 0 )
 		RemoveEntityHashValue( player->pev, STRING( player->pev->classname ), CLASSNAME );
 	FREE_PRIVATE( entity );
-	CBasePlayer* replacement = GetClassPtr( reinterpret_cast<CBasePlayer*>( VARS( entity ) ) );
+	CBasePlayer *replacement = GetClassPtr( (CBasePlayer *)VARS( entity ) );
 	AddEntityHashValue( replacement->pev, STRING( replacement->pev->classname ), CLASSNAME );
 	replacement->pev->flags = FL_DORMANT;
 }
 
-unsigned int CCSBotManager::GetPlayerPriority( CBasePlayer* player ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return priority of player (0 = max pri)
+ */
+unsigned int CCSBotManager::GetPlayerPriority( CBasePlayer *player ) const
 {
 	if ( !player->IsPlayer() )
 		return static_cast<unsigned int>( -1 );
 	if ( !player->IsBot() )
 		return 0;
-	CCSBot* bot = static_cast<CCSBot*>( player );
+	CCSBot *bot = (CCSBot *)player;
 	if ( m_scenario == SCENARIO_RESCUE_HOSTAGES && player->m_iTeam == CT && bot->m_hostageEscortCount != 0 )
 		return 1;
 	if ( m_scenario == SCENARIO_ESCORT_VIP && player->m_iTeam == CT && player->m_bIsVIP )
@@ -550,17 +600,19 @@ unsigned int CCSBotManager::GetPlayerPriority( CBasePlayer* player ) const
 	return bot->GetID() + 1;
 }
 
-void PrintAllEntities()
+//--------------------------------------------------------------------------------------------------------------
+void PrintAllEntities( void )
 {
 	for ( int i = 1; i < gpGlobals->maxEntities; ++i )
 	{
-		edict_t* entity = INDEXENT( i );
+		edict_t *entity = INDEXENT( i );
 		if ( entity != NULL && entity->v.classname != 0 )
 			CONSOLE_ECHO( "  %s\n", STRING( entity->v.classname ) );
 	}
 }
 
-void CCSBotManager::ServerCommand( const char* command )
+//--------------------------------------------------------------------------------------------------------------
+void CCSBotManager::ServerCommand( const char *command )
 {
 	if ( !m_bServerActive || !UTIL_IsGame( "czero" ) )
 		return;
@@ -599,11 +651,11 @@ void CCSBotManager::ServerCommand( const char* command )
 		bool kick = FStrEq( command, "bot_kick" );
 		for ( int i = 1; i <= gpGlobals->maxClients; ++i )
 		{
-			CBaseEntity* entity = UTIL_PlayerByIndex( i );
+			CBaseEntity *entity = UTIL_PlayerByIndex( i );
 			if ( entity == NULL || entity->pev == NULL || FNullEnt( entity->pev ) )
 				continue;
-			const char* name = STRING( entity->pev->netname );
-			CBasePlayer* player = static_cast<CBasePlayer*>( entity );
+			const char *name = STRING( entity->pev->netname );
+			CBasePlayer *player = (CBasePlayer *)entity;
 			if ( *name == '\0' || !player->IsBot() || (!all && stricmp( CMD_ARGV( 1 ), name )) )
 				continue;
 			if ( kick )
@@ -642,7 +694,7 @@ void CCSBotManager::ServerCommand( const char* command )
 	}
 	static const struct
 	{
-		const char* command;
+		const char *command;
 		NavEditCmdType edit;
 	} editCommand[] =
 	{
@@ -702,7 +754,7 @@ void CCSBotManager::ServerCommand( const char* command )
 	}
 	else if ( FStrEq( command, "bot_nav_use_place" ) )
 	{
-		const BotPhraseList* places = TheBotPhrases->GetPlaceList();
+		const BotPhraseList *places = TheBotPhrases->GetPlaceList();
 		if ( CMD_ARGC() == 1 )
 		{
 			int count = 0;
@@ -718,11 +770,11 @@ void CCSBotManager::ServerCommand( const char* command )
 			CONSOLE_ECHO( "\n" );
 			return;
 		}
-		const BotPhrase* match = NULL;
+		const BotPhrase *match = NULL;
 		bool ambiguous = false;
 		for ( BotPhraseList::const_iterator iter = places->begin(); iter != places->end(); ++iter )
 		{
-			const char* name = (*iter)->GetName();
+			const char *name = (*iter)->GetName();
 			if ( !strnicmp( name, CMD_ARGV( 1 ), strlen( CMD_ARGV( 1 ) ) ) )
 			{
 				if ( !stricmp( name, CMD_ARGV( 1 ) ) )
@@ -747,18 +799,18 @@ void CCSBotManager::ServerCommand( const char* command )
 	}
 	else if ( FStrEq( command, "bot_goto_mark" ) )
 	{
-		CNavArea* marked = GetMarkedArea();
+		CNavArea *marked = GetMarkedArea();
 		if ( marked == NULL )
 			return;
-		CBaseEntity* entity = NULL;
+		CBaseEntity *entity = NULL;
 		while ( (entity = UTIL_FindEntityByClassname( entity, "player" )) != NULL && !FNullEnt( entity->pev ) )
 		{
 			if ( entity->IsPlayer() && entity->pev->flags != FL_DORMANT )
 			{
-				CBasePlayer* player = GetClassPtr( reinterpret_cast<CBasePlayer*>( entity->pev ) );
+				CBasePlayer *player = GetClassPtr( (CBasePlayer *)entity->pev );
 				if ( player->IsBot() )
 				{
-					static_cast<CCSBot*>( player )->MoveTo( marked->GetCenter(), FASTEST_ROUTE );
+					((CCSBot *)player)->MoveTo( marked->GetCenter(), FASTEST_ROUTE );
 					return;
 				}
 			}
@@ -795,13 +847,15 @@ void CCSBotManager::ServerCommand( const char* command )
 	}
 }
 
-void CCSBotManager::SetLooseBomb( CBaseEntity* bomb )
+//--------------------------------------------------------------------------------------------------------------
+void CCSBotManager::SetLooseBomb( CBaseEntity *bomb )
 {
 	m_looseBomb = bomb;
 	m_looseBombArea = bomb != NULL ? TheNavAreaGrid.GetNearestNavArea( &bomb->pev->origin ) : NULL;
 }
 
-void CCSBotManager::OnEvent( GameEventType event, CBaseEntity* entity, CBaseEntity* other )
+//--------------------------------------------------------------------------------------------------------------
+void CCSBotManager::OnEvent( GameEventType event, CBaseEntity *entity, CBaseEntity *other )
 {
 	switch ( event )
 	{
@@ -810,7 +864,7 @@ void CCSBotManager::OnEvent( GameEventType event, CBaseEntity* entity, CBaseEnti
 		m_bombPlantTimestamp = gpGlobals->time;
 		break;
 	case EVENT_BOMB_DEFUSING:
-		m_bombDefuser = static_cast<CBasePlayer*>( entity );
+		m_bombDefuser = (CBasePlayer *)entity;
 		break;
 	case EVENT_BOMB_DEFUSE_ABORTED:
 		m_bombDefuser = NULL;
@@ -833,7 +887,11 @@ void CCSBotManager::OnEvent( GameEventType event, CBaseEntity* entity, CBaseEnti
 	CBotManager::OnEvent( event, entity, other );
 }
 
-bool CCSBotManager::IsWeaponUseable( CBasePlayerItem* weapon )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if the bot can use this weapon
+ */
+bool CCSBotManager::IsWeaponUseable( CBasePlayerItem *weapon )
 {
 	if ( weapon == NULL )
 		return false;
@@ -860,7 +918,11 @@ bool CCSBotManager::IsWeaponUseable( CBasePlayerItem* weapon )
 	return cv_bot_allow_grenades.value > 0.0f || weaponClass != WEAPONCLASS_GRENADE;
 }
 
-bool CCSBotManager::IsOnDefense( const CBasePlayer* player ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if this player is on "defense"
+ */
+bool CCSBotManager::IsOnDefense( const CBasePlayer *player ) const
 {
 	switch ( m_scenario )
 	{
@@ -874,24 +936,40 @@ bool CCSBotManager::IsOnDefense( const CBasePlayer* player ) const
 	}
 }
 
-bool CCSBotManager::IsOnOffense( const CBasePlayer* player ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if this player is on "offense"
+ */
+bool CCSBotManager::IsOnOffense( const CBasePlayer *player ) const
 {
 	return !IsOnDefense( player );
 }
 
-bool CCSBotManager::IsImportantPlayer( CBasePlayer* player ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if player is important to scenario (VIP, bomb carrier, etc)
+ */
+bool CCSBotManager::IsImportantPlayer( CBasePlayer *player ) const
 {
 	if ( m_scenario == SCENARIO_DEFUSE_BOMB )
 		return player->m_iTeam == TERRORIST && player->IsBombGuy();
 	return m_scenario == SCENARIO_ESCORT_VIP && player->m_iTeam == CT && player->m_bIsVIP;
 }
 
-float CCSBotManager::GetBombTimeLeft() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Get the time remaining before the planted bomb explodes
+ */
+float CCSBotManager::GetBombTimeLeft( void ) const
 {
-	return static_cast<CHalfLifeMultiplay*>( g_pGameRules )->m_iC4Timer - (gpGlobals->time - m_bombPlantTimestamp);
+	return ((CHalfLifeMultiplay *)g_pGameRules)->m_iC4Timer - (gpGlobals->time - m_bombPlantTimestamp);
 }
 
-const CCSBotManager::Zone* CCSBotManager::GetZone( const Vector* position ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return the zone that contains the given position
+ */
+const CCSBotManager::Zone *CCSBotManager::GetZone( const Vector *position ) const
 {
 	for ( int i = 0; i < m_zoneCount; ++i )
 	{
@@ -904,9 +982,13 @@ const CCSBotManager::Zone* CCSBotManager::GetZone( const Vector* position ) cons
 	return NULL;
 }
 
-const CCSBotManager::Zone* CCSBotManager::GetClosestZone( const Vector* position ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return the closest zone to the given position
+ */
+const CCSBotManager::Zone *CCSBotManager::GetClosestZone( const Vector *position ) const
 {
-	const Zone* closest = NULL;
+	const Zone *closest = NULL;
 	float closestDistance = 1000000000.0f;
 	for ( int i = 0; i < m_zoneCount; ++i )
 	{
@@ -920,7 +1002,11 @@ const CCSBotManager::Zone* CCSBotManager::GetClosestZone( const Vector* position
 	return closest;
 }
 
-CNavArea* CCSBotManager::GetRandomAreaInZone( const Zone* zone ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return a random area inside the given zone
+ */
+CNavArea *CCSBotManager::GetRandomAreaInZone( const Zone *zone ) const
 {
 	if ( zone->m_areaCount == 0 )
 	{
@@ -931,19 +1017,34 @@ CNavArea* CCSBotManager::GetRandomAreaInZone( const Zone* zone ) const
 	return zone->m_area[i];
 }
 
-const Vector* CCSBotManager::GetRandomPositionInZone( const Zone* zone ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return a random position inside the given zone
+ */
+const Vector *CCSBotManager::GetRandomPositionInZone( const Zone *zone ) const
 {
 	static Vector position;
-	if ( zone == NULL || zone->m_areaCount == 0 )
+
+	if ( zone == NULL )
 		return NULL;
-	CNavArea* area = zone->m_area[RANDOM_LONG( 0, zone->m_areaCount - 1 )];
+
+	if ( zone->m_areaCount == 0 )
+		return NULL;
+
+	// pick a random overlapping area
+	CNavArea *area = zone->m_area[RANDOM_LONG( 0, zone->m_areaCount - 1 )];
+
+	// pick a location inside both the nav area and the zone
+	/// @todo Randomize this
+
 	if ( zone->m_isLegacy )
 	{
+		/// @todo It is possible that the radius might not overlap this area at all...
 		area->GetClosestPointOnArea( &zone->m_center, &position );
 	}
 	else
 	{
-		const Extent* extent = area->GetExtent();
+		const Extent *extent = area->GetExtent();
 		float lowX = zone->m_extent.lo.x;
 		float lowY = zone->m_extent.lo.y;
 		float highX = extent->hi.x;
@@ -963,6 +1064,7 @@ const Vector* CCSBotManager::GetRandomPositionInZone( const Zone* zone ) const
 	return &position;
 }
 
+//--------------------------------------------------------------------------------------------------------------
 float CCSBotManager::GetRadioMessageTimestamp( GameEventType event, int team ) const
 {
 	if ( event > EVENT_START_RADIO_1 && event < EVENT_END_RADIO )
@@ -970,6 +1072,10 @@ float CCSBotManager::GetRadioMessageTimestamp( GameEventType event, int team ) c
 	return 0.0f;
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return the interval since the last time this message was sent
+ */
 float CCSBotManager::GetRadioMessageInterval( GameEventType event, int team ) const
 {
 	if ( event > EVENT_START_RADIO_1 && event < EVENT_END_RADIO )
@@ -977,13 +1083,18 @@ float CCSBotManager::GetRadioMessageInterval( GameEventType event, int team ) co
 	return 100000000.0f;
 }
 
+//--------------------------------------------------------------------------------------------------------------
 void CCSBotManager::SetRadioMessageTimestamp( GameEventType event, int team )
 {
 	if ( event > EVENT_START_RADIO_1 && event < EVENT_END_RADIO )
 		m_radioMsgTimestamp[event - EVENT_START_RADIO_1][team - 1] = gpGlobals->time;
 }
 
-void CCSBotManager::ResetRadioMessageTimestamps()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Reset all radio message timestamps
+ */
+void CCSBotManager::ResetRadioMessageTimestamps( void )
 {
 	for ( int team = 0; team < 2; ++team )
 	{

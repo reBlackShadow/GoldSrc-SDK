@@ -1,341 +1,587 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose:
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
 #include "cs_bot.h"
 #include "bot_profile.h"
 
-void AttackState::StopAttacking( CCSBot* bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Begin attacking
+ */
+void AttackState::OnEnter( CCSBot *me )
 {
-	if ( bot->m_task == CCSBot::TASK_SNIPING )
-		bot->Hide( bot->m_lastKnownArea, -1.0f, 50.0f, false );
-	else
-		bot->StopAttacking();
-}
+	CBasePlayer *enemy = (CBasePlayer *)(CBaseEntity *)me->m_enemy;
 
-void AttackState::OnEnter( CCSBot* bot )
-{
-	CBasePlayer* enemy = (CBasePlayer*)(CBaseEntity*)bot->m_enemy;
-	bot->PushPostureContext();
-	bot->m_pathLength = 0;
-	bot->m_ladder = NULL;
-	if ( enemy && bot->IsUsingKnife() && !bot->IsPlayerFacingMe( enemy ) )
-		bot->Walk();
+	// store our posture when the attack began
+	me->PushPostureContext();
+
+	me->DestroyPath();
+
+	// if we are using a knife, try to sneak up on the enemy
+	if ( enemy && me->IsUsingKnife() && !me->IsPlayerFacingMe( enemy ) )
+		me->Walk();
 	else
-		bot->Run();
-	bot->GetOffLadder();
-	bot->ResetStuckMonitor();
+		me->Run();
+
+	me->GetOffLadder();
+	me->ResetStuckMonitor();
+
 	m_repathTimer.Invalidate();
-	m_nextDodgeTime = 0.0f;
+	m_haveSeenEnemy = me->m_isEnemyVisible;
+	m_nextDodgeStateTimestamp = 0.0f;
 	m_firstDodge = true;
-	m_lostEnemy = false;
-	m_reacquireFireTime = 0.0f;
-	m_haveSeenEnemy = bot->m_enemyVisible;
-	float time = gpGlobals->time;
-	m_nextRetreatTime = time + RANDOM_FLOAT( 7.0f, 10.0f );
-	time = gpGlobals->time;
-	m_shieldToggleTime = time + RANDOM_FLOAT( 2.0f, 10.0f );
-	m_shieldAttackMode = false;
-	if ( bot->IsEscapingFromBomb() )
-		bot->EquipBestWeapon( false );
-	if ( bot->IsUsingKnife() )
+	m_isEnemyHidden = false;
+	m_reacquireTimestamp = 0.0f;
+
+	m_pinnedDownTimestamp = gpGlobals->time + RANDOM_FLOAT( 7.0f, 10.0f );
+
+	m_shieldToggleTimestamp = gpGlobals->time + RANDOM_FLOAT( 2.0f, 10.0f );
+	m_shieldForceOpen = false;
+
+	// if we encountered someone while escaping, grab our weapon and fight!
+	if ( me->IsEscapingFromBomb() )
+		me->EquipBestWeapon( false );
+
+	if ( me->IsUsingKnife() )
 	{
+		// can't crouch and hold with a knife
 		m_crouchAndHold = false;
-		bot->StandUp();
+		me->StandUp();
 	}
 	else
 	{
-		if ( enemy && !m_crouchAndHold )
+		// decide whether to crouch where we are, or run and gun (if we havent already - see CCSBot::Attack())
+		if ( !m_crouchAndHold )
 		{
-			float chance = 50.0f;
-			if ( !bot->IsUsingSniperRifle() && ( bot->pev->origin - enemy->pev->origin ).LengthSquared() <= 562500.0f )
-				chance = ( 1.0f - bot->GetProfile()->GetAggression() ) * 20.0f;
-			if ( chance > RANDOM_FLOAT( 0.0f, 100.0f ) )
+			if ( enemy )
 			{
-				Vector start = bot->pev->origin;
-				if ( !bot->IsCrouching() )
-					start.z -= 20.0f;
-				TraceResult trace;
-				UTIL_TraceLine( start, enemy->EyePosition(), ignore_monsters, ignore_glass, bot->edict(), &trace );
-				if ( trace.flFraction == 1.0f )
-					m_crouchAndHold = true;
-			}
-		}
-		if ( m_crouchAndHold )
-		{
-			bot->Crouch();
-			bot->PrintIfWatched( "Crouch and hold attack!\n" );
-		}
-	}
-	m_scopeTimestamp = 0.0f;
-	m_checkedRetreatWhenLost = false;
-	float skill = bot->GetProfile()->GetSkill();
-	float chance = skill * 80.0f;
-	if ( bot->IsUsingKnife() )
-		chance += chance;
-	if ( skill > 0.5f && bot->IsOutnumbered() )
-		chance = 100.0f;
-	m_shouldDodge = chance > RANDOM_FLOAT( 0.0f, 100.0f );
-	m_retreatWhenOutnumbered = RANDOM_FLOAT( 0.0f, 100.0f ) > 100.0f * bot->GetProfile()->GetAggression();
-}
+				const float crouchFarRange = 750.0f;
+				float crouchChance;
 
-void AttackState::OnExit( CCSBot* bot )
-{
-	bot->PrintIfWatched( "AttackState:OnExit()\n" );
-	m_crouchAndHold = false;
-	bot->m_noiseTimestamp = 0.0f;
-	bot->ResetStuckMonitor();
-	bot->PopPostureContext();
-	if ( bot->HasShield() && bot->m_bShieldDrawn )
-		bot->SecondaryAttack();
-	bot->m_isRapidFire = false;
-	bot->m_surpriseDelay = 0.0f;
-	bot->m_lastPanicTime = 0.0f;
-}
+				// more likely to crouch if using sniper rifle or if enemy is far away
+				if ( me->IsUsingSniperRifle() )
+					crouchChance = 50.0f;
+				else if ( (me->pev->origin - enemy->pev->origin).IsLengthGreaterThan( crouchFarRange ) )
+					crouchChance = 50.0f;
+				else
+					crouchChance = (1.0f - me->GetProfile()->GetAggression()) * 20.0f;
 
-void AttackState::OnUpdate( CCSBot* bot )
-{
-	bot->ResetStuckMonitor();
-	bot->m_isRapidFire = false;
-	if ( bot->m_pActiveItem )
-	{
-		int id = bot->m_pActiveItem->m_iId;
-		if ( id == WEAPON_HEGRENADE || id == WEAPON_C4 || id == WEAPON_SMOKEGRENADE || id == WEAPON_FLASHBANG )
-			bot->EquipBestWeapon( false );
-	}
-	CBasePlayer* enemy = (CBasePlayer*)(CBaseEntity*)bot->m_enemy;
-	if ( !enemy )
-	{
-		StopAttacking( bot );
-		return;
-	}
-	if ( !m_haveSeenEnemy )
-		m_haveSeenEnemy = bot->m_enemyVisible;
-	const BotProfile* profile = bot->GetProfile();
-	if ( m_retreatTimer.IsElapsed() && ( gpGlobals->time > m_nextRetreatTime
-		|| ( bot->IsOutnumbered() && m_retreatWhenOutnumbered )
-		|| ( bot->OutnumberedCount() > 1 && profile->GetAggression() < 1.0f ) ) )
-	{
-		if ( gpGlobals->time > m_nextRetreatTime )
-			bot->GetChatter()->PinnedDown();
-		else
-			bot->GetChatter()->Scared();
-		m_retreatTimer.Start( RANDOM_FLOAT( 3.0f, 15.0f ) );
-		if ( bot->TryToRetreat() )
-		{
-			if ( bot->IsUsingSniperRifle() )
-				bot->EquipPistol();
-		}
-		else
-			bot->PrintIfWatched( "I want to retreat, but no safe spots nearby!\n" );
-	}
-	if ( bot->IsUsingKnife() )
-	{
-		m_crouchAndHold = false;
-		bot->StandUp();
-		if ( !bot->IsPlayerFacingMe( enemy ) )
-			bot->Walk();
-		else
-		{
-			bot->Run();
-			bot->m_hurryTimer.Start( 5.0f );
-			bot->m_inhibitFollowingTimer.Start( 10.0f );
-		}
-		bot->FireWeaponAtEnemy();
-		if ( !bot->m_pathLength
-			|| ( bot->m_path[bot->m_pathLength - 1].position - enemy->pev->origin ).LengthSquared() > 10000.0f )
-		{
-			if ( m_repathTimer.IsElapsed() )
-			{
-				CNavArea* area = TheNavAreaGrid.GetNearestNavArea( &enemy->pev->origin, false );
-				bot->ComputePath( area, &enemy->pev->origin, FASTEST_ROUTE );
-				m_repathTimer.Start( 0.5f );
-			}
-		}
-		if ( bot->UpdatePathMovement( false ) != 0 )
-		{
-			bot->m_pathLength = 0;
-			bot->m_ladder = NULL;
-		}
-		return;
-	}
-	if ( bot->HasShield() )
-	{
-		bool defend = bot->m_enemyVisible && !m_shieldAttackMode && !bot->IsRecognizedEnemyReloading()
-			&& ( !bot->m_pActiveItem || !((CBasePlayerWeapon*)bot->m_pActiveItem)->m_fInReload )
-			&& bot->IsPlayerLookingAtMe( enemy );
-		if ( defend )
-		{
-			if ( !bot->HasShield() || !bot->m_bShieldDrawn )
-				bot->SecondaryAttack();
-		}
-		else if ( bot->HasShield() && bot->m_bShieldDrawn )
-			bot->SecondaryAttack();
-		if ( gpGlobals->time > m_shieldToggleTime )
-		{
-			float time = gpGlobals->time;
-			float duration = RANDOM_FLOAT( 0.5f, 2.0f );
-			m_shieldAttackMode = !m_shieldAttackMode;
-			m_shieldToggleTime = time + duration;
-		}
-	}
-	float rangeSquared = ( enemy->pev->origin - bot->pev->origin ).LengthSquared();
-	if ( bot->IsUsingSniperRifle() )
-	{
-		if ( rangeSquared < 96100.0f )
-			bot->EquipPistol();
-	}
-	else if ( bot->IsUsingShotgun() && rangeSquared > 1000000.0f )
-		bot->EquipPistol();
-	if ( bot->IsUsingSniperRifle() )
-	{
-		if ( bot->m_bResumeZoom )
-		{
-			m_scopeTimestamp = gpGlobals->time;
-			return;
-		}
-		float range = ( bot->m_aimSpot - bot->pev->origin ).Length();
-		if ( bot->m_iFOV > 60 && bot->AdjustZoom( range ) )
-			m_scopeTimestamp = gpGlobals->time;
-		if ( profile->GetReactionTime() + 0.2f > gpGlobals->time - m_scopeTimestamp )
-			return;
-	}
-	if ( bot->m_enemyDeathTimestamp != 0.0f && ( !bot->m_enemy
-		|| ( !bot->m_enemy->IsAlive() && gpGlobals->time - bot->m_enemyDeathTimestamp > 1.0f - profile->GetSkill() ) ) )
-	{
-		if ( bot->m_lastVictimIndex == enemy->entindex() )
-		{
-			int enemies = bot->GetEnemiesRemaining();
-			if ( bot->m_nearbyEnemyCount <= enemies )
-				enemies = bot->m_nearbyEnemyCount;
-			if ( enemies <= 1 )
-				bot->GetChatter()->KilledMyEnemy( enemy->entindex() );
-		}
-		StopAttacking( bot );
-		return;
-	}
-	float unseen = gpGlobals->time - bot->m_lastSawEnemyTime;
-	if ( bot->m_enemyVisible )
-	{
-		m_checkedRetreatWhenLost = false;
-		if ( m_lostEnemy )
-		{
-			m_lostEnemy = false;
-			m_reacquireFireTime = gpGlobals->time + profile->GetReactionTime();
-		}
-	}
-	else
-	{
-		if ( unseen > 0.5f && bot->CanHearNearbyEnemyGunfire( -1.0f ) )
-		{
-			StopAttacking( bot );
-			bot->SetLookAt( "Nearby enemy gunfire", bot->m_noiseTimestamp > 0.0f ? &bot->m_noisePosition : NULL,
-				PRIORITY_HIGH, 0.0f, false, 5.0f );
-			bot->PrintIfWatched( "Checking nearby threatening enemy gunfire!\n" );
-			return;
-		}
-		if ( unseen > 0.25f )
-			m_lostEnemy = true;
-		if ( unseen > 0.1f )
-		{
-			if ( bot->GetDisposition() != CCSBot::ENGAGE_AND_INVESTIGATE )
-			{
-				StopAttacking( bot );
-				return;
-			}
-			if ( m_haveSeenEnemy && !m_checkedRetreatWhenLost )
-			{
-				if ( !( RANDOM_FLOAT( 0.0f, 100.0f ) >= 33.3f ) )
+				if ( RANDOM_FLOAT( 0.0f, 100.0f ) < crouchChance )
 				{
-					float duration = RANDOM_FLOAT( 3.0f, 15.0f );
-					const Vector* retreat = FindNearbyRetreatSpot( bot, 200.0f );
-					if ( retreat )
+					// make sure we can still see if we crouch
+					TraceResult result;
+
+					Vector origin = me->pev->origin;
+					if ( !me->IsCrouching() )
 					{
-						bot->IgnoreEnemies( 1.0f );
-						bot->Run();
-						bot->StandUp();
-						bot->Hide( retreat, duration, true );
-						return;
+						// we are standing, adjust for lower crouch origin
+						origin.z -= 20.0f;
+					}
+
+					UTIL_TraceLine( origin, enemy->EyePosition(), ignore_monsters, ignore_glass, me->edict(), &result );
+
+					if ( result.flFraction == 1.0f )
+					{
+						m_crouchAndHold = true;
 					}
 				}
-				m_checkedRetreatWhenLost = true;
 			}
 		}
-	}
-	float chaseDelay = 1.0f - profile->GetAggression() + 1.0f - profile->GetAggression() + 2.0f;
-	if ( bot->IsUsingSniperRifle() )
-		chaseDelay += 3.0f;
-	else if ( bot->IsCrouching() )
-		chaseDelay += 1.0f;
-	if ( !bot->m_enemyVisible && ( unseen > chaseDelay || !m_haveSeenEnemy ) )
-	{
-		if ( bot->m_task == CCSBot::TASK_SNIPING )
-			StopAttacking( bot );
-		else
+
+		if ( m_crouchAndHold )
 		{
-			bot->m_task = CCSBot::TASK_CHASE_ENEMY;
-			bot->m_taskEntity = enemy;
-			bot->MoveTo( &bot->m_lastEnemyPosition, SAFEST_ROUTE );
+			me->Crouch();
+			me->PrintIfWatched( "Crouch and hold attack!\n" );
 		}
-		return;
 	}
-	if ( !bot->m_enemyVisible && gpGlobals->time - bot->m_attackerTimestamp < 3.0f
-		&& bot->GetAttacker() && bot->GetAttacker() != (CBaseEntity*)bot->m_enemy )
+
+	m_scopeTimestamp = 0.0f;
+	m_didAmbushCheck = false;
+
+	float skill = me->GetProfile()->GetSkill();
+
+	// tendency to dodge is proportional to skill
+	float dodgeChance = skill * 80.0f;
+
+	if ( me->IsUsingKnife() )
+		dodgeChance += dodgeChance;
+
+	if ( skill > 0.5f && me->IsOutnumbered() )
 	{
-		if ( bot->IsVisible( bot->GetAttacker(), true, NULL ) )
-		{
-			bot->Attack( bot->GetAttacker() );
-			bot->PrintIfWatched( "Switching targets to retaliate against new attacker!\n" );
-		}
-		return;
+		dodgeChance = 100.0f;
 	}
-	if ( gpGlobals->time > m_reacquireFireTime )
-		bot->FireWeaponAtEnemy();
-	if ( !m_shouldDodge || bot->IsUsingSniperRifle() || m_crouchAndHold )
-		return;
-	float distance = ( enemy->pev->origin - bot->pev->origin ).Length2D();
-	if ( profile->GetSkill() < 0.66f || !bot->m_enemyVisible )
+
+	m_shouldDodge = (RANDOM_FLOAT( 0.0f, 100.0f ) < dodgeChance);
+
+	// decide whether we might bail out of this fight
+	m_isCoward = (RANDOM_FLOAT( 0.0f, 100.0f ) > 100.0f * me->GetProfile()->GetAggression());
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * When we are done attacking, this is invoked
+ */
+void AttackState::StopAttacking( CCSBot *me )
+{
+	if ( me->m_task == CCSBot::SNIPING )
 	{
-		if ( distance <= bot->m_combatRange + 125.0f )
-		{
-			if ( bot->m_combatRange - 125.0f > distance )
-				bot->MoveBackward();
-		}
-		else
-			bot->MoveForward();
+		// stay in our hiding spot
+		me->Hide( me->m_lastKnownArea, -1.0f, 50.0f, false );
 	}
-	if ( distance > 2000.0f || !bot->IsPlayerFacingMe( enemy ) )
+	else
 	{
-		m_dodgeState = 0;
-		m_nextDodgeTime = 0.0f;
-		return;
-	}
-	if ( gpGlobals->time >= m_nextDodgeTime )
-	{
-		int state;
-		if ( m_firstDodge && profile->GetSkill() > 0.5f && RANDOM_FLOAT( 0.0f, 100.0f ) < 33.3f
-			&& !( bot->pev->velocity.LengthSquared() < 100.0f ) )
-			state = RANDOM_LONG( 0, 3 );
-		else
-			state = RANDOM_LONG( 0, 2 );
-		while ( !m_firstDodge && state == m_dodgeState )
-			state = RANDOM_LONG( 0, 2 );
-		m_dodgeState = state;
-		float time = gpGlobals->time;
-		m_nextDodgeTime = time + RANDOM_FLOAT( 0.3f, 1.0f );
-		m_firstDodge = false;
-	}
-	switch ( m_dodgeState )
-	{
-	case 1: bot->StrafeLeft(); break;
-	case 2: bot->StrafeRight(); break;
-	case 3:
-		if ( bot->m_enemyVisible )
-			bot->Jump( false );
-		break;
+		me->StopAttacking();
 	}
 }
 
-const char* AttackState::GetName() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Perform attack behavior
+ */
+void AttackState::OnUpdate( CCSBot *me )
+{
+	// can't be stuck while attacking
+	me->ResetStuckMonitor();
+	me->m_isRapidFiring = false;
+
+	// if we somehow ended up with the C4 or a grenade in our hands, grab our weapon!
+	CBasePlayerItem *weapon = me->m_pActiveItem;
+	if ( weapon )
+	{
+		if ( weapon->m_iId == WEAPON_C4 ||
+			weapon->m_iId == WEAPON_HEGRENADE ||
+			weapon->m_iId == WEAPON_FLASHBANG ||
+			weapon->m_iId == WEAPON_SMOKEGRENADE )
+		{
+			me->EquipBestWeapon( false );
+		}
+	}
+
+	CBasePlayer *enemy = (CBasePlayer *)(CBaseEntity *)me->m_enemy;
+	if ( enemy == NULL )
+	{
+		StopAttacking( me );
+		return;
+	}
+
+	// keep track of whether we have seen our enemy at least once yet
+	if ( !m_haveSeenEnemy )
+		m_haveSeenEnemy = me->m_isEnemyVisible;
+
+	//
+	// Retreat check
+	// Do not retreat if the enemy is too close
+	//
+	if ( m_retreatTimer.IsElapsed() )
+	{
+		// If we've been fighting this battle for awhile, we're "pinned down" and
+		// need to do something else.
+		// If we are outnumbered, retreat.
+
+		bool isPinnedDown = (gpGlobals->time > m_pinnedDownTimestamp);
+
+		if ( isPinnedDown ||
+			(me->IsOutnumbered() && m_isCoward) ||
+			(me->OutnumberedCount() >= 2 && me->GetProfile()->GetAggression() < 1.0f) )
+		{
+			// tell our teammates our plight
+			if ( isPinnedDown )
+				me->GetChatter()->PinnedDown();
+			else
+				me->GetChatter()->Scared();
+
+			m_retreatTimer.Start( RANDOM_FLOAT( 3.0f, 15.0f ) );
+
+			// try to retreat
+			if ( me->TryToRetreat() )
+			{
+				// if we are a sniper, equip our pistol so we can fire while retreating
+				if ( me->IsUsingSniperRifle() )
+					me->EquipPistol();
+			}
+			else
+			{
+				me->PrintIfWatched( "I want to retreat, but no safe spots nearby!\n" );
+			}
+		}
+	}
+
+	//
+	// Knife fighting
+	// We need to pathfind right to the enemy to cut him
+	//
+	if ( me->IsUsingKnife() )
+	{
+		// can't crouch and hold with a knife
+		m_crouchAndHold = false;
+		me->StandUp();
+
+		// if we are using a knife and our prey is looking towards us, run at him
+		if ( me->IsPlayerFacingMe( enemy ) )
+		{
+			me->Run();
+			me->m_mustRunTimer.Start( 5.0f );
+			me->m_hurryTimer.Start( 10.0f );
+		}
+		else
+		{
+			me->Walk();
+		}
+
+		// slash our victim
+		me->FireWeaponAtEnemy();
+
+		const float repathInterval = 0.5f;
+
+		// if our victim has moved, repath
+		bool repath = false;
+		if ( me->m_pathLength )
+		{
+			const float repathRange = 100.0f;		// 50
+			if ( (me->m_path[me->m_pathLength - 1].pos - enemy->pev->origin).IsLengthGreaterThan( repathRange ) )
+			{
+				repath = true;
+			}
+		}
+		else
+		{
+			repath = true;
+		}
+
+		if ( repath && m_repathTimer.IsElapsed() )
+		{
+			CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &enemy->pev->origin, false );
+			me->ComputePath( area, &enemy->pev->origin, FASTEST_ROUTE );
+			m_repathTimer.Start( repathInterval );
+		}
+
+		// move towards victim
+		if ( me->UpdatePathMovement( false ) != CCSBot::PROGRESSING )
+		{
+			me->DestroyPath();
+		}
+
+		return;
+	}
+
+	//
+	// Simple shield usage
+	//
+	if ( me->HasShield() )
+	{
+		if ( me->m_isEnemyVisible && !m_shieldForceOpen )
+		{
+			if ( !me->IsRecognizedEnemyReloading() &&
+				(!me->m_pActiveItem || !((CBasePlayerWeapon *)me->m_pActiveItem)->m_fInReload) &&
+				me->IsPlayerLookingAtMe( enemy ) )
+			{
+				// close up - enemy is pointing his gun at us
+				if ( !me->HasShield() || !me->m_bShieldDrawn )
+					me->SecondaryAttack();
+			}
+			else
+			{
+				// enemy looking away or reloading his weapon - open up and shoot him
+				if ( me->HasShield() && me->m_bShieldDrawn )
+					me->SecondaryAttack();
+			}
+		}
+		else
+		{
+			// can't see enemy, open up
+			if ( me->HasShield() && me->m_bShieldDrawn )
+				me->SecondaryAttack();
+		}
+
+		if ( gpGlobals->time > m_shieldToggleTimestamp )
+		{
+			m_shieldToggleTimestamp = gpGlobals->time + RANDOM_FLOAT( 0.5f, 2.0f );
+
+			// toggle shield force open
+			m_shieldForceOpen = !m_shieldForceOpen;
+		}
+	}
+
+	// check if our weapon range is bad and we should switch to pistol
+	if ( me->IsUsingSniperRifle() )
+	{
+		// if we have a sniper rifle and our enemy is too close, switch to pistol
+		if ( (enemy->pev->origin - me->pev->origin).LengthSquared() < 96100.0f )
+			me->EquipPistol();
+	}
+	else if ( me->IsUsingShotgun() )
+	{
+		// if we have a shotgun equipped and enemy is too far away, switch to pistol
+		if ( (enemy->pev->origin - me->pev->origin).LengthSquared() > 1000000.0f )
+			me->EquipPistol();
+	}
+
+	// if we're sniping, look through the scope - need to do this here in case a reload resets our scope
+	if ( me->IsUsingSniperRifle() )
+	{
+		// for Scouts and AWPs, we need to wait for zoom to resume
+		if ( me->m_bResumeZoom )
+		{
+			m_scopeTimestamp = gpGlobals->time;
+			return;
+		}
+
+		Vector toAimSpot3D = me->m_aimSpot - me->pev->origin;
+		float targetRange = toAimSpot3D.Length();
+
+		// dont adjust zoom level if we're already zoomed in - just fire
+		if ( me->m_iFOV > 60 && me->AdjustZoom( targetRange ) )
+			m_scopeTimestamp = gpGlobals->time;
+
+		const float waitScopeTime = 0.2f + me->GetProfile()->GetReactionTime();
+		if ( gpGlobals->time - m_scopeTimestamp < waitScopeTime )
+		{
+			// force us to wait until zoomed in before firing
+			return;
+		}
+	}
+
+	// see if we "notice" that our prey is dead
+	if ( me->m_enemyDeathTimestamp != 0.0f && (!me->m_enemy ||
+		(!me->m_enemy->IsAlive() && gpGlobals->time - me->m_enemyDeathTimestamp > 1.0f - me->GetProfile()->GetSkill())) )
+	{
+		// let team know if we killed the last enemy
+		if ( me->m_lastVictimID == enemy->entindex() )
+		{
+			if ( me->GetNearbyEnemyCount() <= 1 )
+				me->GetChatter()->KilledMyEnemy( enemy->entindex() );
+		}
+
+		StopAttacking( me );
+		return;
+	}
+
+	float notSeenEnemyTime = gpGlobals->time - me->m_lastSawEnemyTimestamp;
+
+	// if we haven't seen our enemy for a moment, continue on if we dont want to fight, or decide to ambush if we do
+	if ( !me->m_isEnemyVisible )
+	{
+		// attend to nearby enemy gunfire
+		if ( notSeenEnemyTime > 0.5f && me->CanHearNearbyEnemyGunfire( -1.0f ) )
+		{
+			// give up the attack, since we didn't want it in the first place
+			StopAttacking( me );
+
+			me->SetLookAt( "Nearby enemy gunfire", me->m_noiseTimestamp > 0.0f ? &me->m_noisePosition : NULL,
+				PRIORITY_HIGH, 0.0f, false, 5.0f );
+			me->PrintIfWatched( "Checking nearby threatening enemy gunfire!\n" );
+			return;
+		}
+
+		// check if we have lost track of our enemy during combat
+		if ( notSeenEnemyTime > 0.25f )
+		{
+			m_isEnemyHidden = true;
+		}
+
+		if ( notSeenEnemyTime > 0.1f )
+		{
+			if ( me->GetDisposition() == CCSBot::ENGAGE_AND_INVESTIGATE )
+			{
+				// decide whether we should hide and "ambush" our enemy
+				if ( m_haveSeenEnemy && !m_didAmbushCheck )
+				{
+					float hideChance = 33.3f;
+
+					if ( RANDOM_FLOAT( 0.0f, 100.0f ) < hideChance )
+					{
+						float ambushTime = RANDOM_FLOAT( 3.0f, 15.0f );
+
+						// hide in ambush nearby
+						/// @todo look towards where we know enemy is
+						const Vector *spot = FindNearbyRetreatSpot( me, 200.0f );
+						if ( spot )
+						{
+							me->IgnoreEnemies( 1.0f );
+
+							me->Run();
+							me->StandUp();
+							me->Hide( spot, ambushTime, true );
+							return;
+						}
+					}
+
+					// don't check again
+					m_didAmbushCheck = true;
+				}
+			}
+			else
+			{
+				// give up the attack, since we didn't want it in the first place
+				StopAttacking( me );
+				return;
+			}
+		}
+	}
+	else
+	{
+		// we can see the enemy again - reset our ambush check
+		m_didAmbushCheck = false;
+
+		// if the enemy is coming out of hiding, we need time to react
+		if ( m_isEnemyHidden )
+		{
+			m_reacquireTimestamp = gpGlobals->time + me->GetProfile()->GetReactionTime();
+			m_isEnemyHidden = false;
+		}
+	}
+
+	// if we haven't seen our enemy for a long time, chase after them
+	float chaseTime = 2.0f + 2.0f * (1.0f - me->GetProfile()->GetAggression());
+
+	// if we are sniping, be very patient
+	if ( me->IsUsingSniperRifle() )
+		chaseTime += 3.0f;
+	else if ( me->IsCrouching() )	// if we are crouching, be a little patient
+		chaseTime += 1.0f;
+
+	// if we can't see the enemy, and have either seen him but currently lost sight of him,
+	// or haven't yet seen him, chase after him (unless we are a sniper)
+	if ( !me->m_isEnemyVisible && (notSeenEnemyTime > chaseTime || !m_haveSeenEnemy) )
+	{
+		// snipers don't chase their prey - they wait for their prey to come to them
+		if ( me->m_task == CCSBot::SNIPING )
+		{
+			StopAttacking( me );
+			return;
+		}
+		else
+		{
+			// move to last known position of enemy
+			me->SetTask( CCSBot::MOVE_TO_LAST_KNOWN_ENEMY_POSITION, enemy );
+			me->MoveTo( &me->m_lastEnemyPosition, SAFEST_ROUTE );
+			return;
+		}
+	}
+
+	// if we can't see our enemy at the moment, and were shot by
+	// a different visible enemy, engage them instead
+	const float hurtRecentlyTime = 3.0f;
+	if ( !me->m_isEnemyVisible &&
+		gpGlobals->time - me->m_attackedTimestamp < hurtRecentlyTime &&
+		me->GetAttacker() &&
+		me->GetAttacker() != (CBaseEntity *)me->m_enemy )
+	{
+		if ( me->IsVisible( me->GetAttacker(), CHECK_FOV ) )
+		{
+			me->Attack( me->GetAttacker() );
+			me->PrintIfWatched( "Switching targets to retaliate against new attacker!\n" );
+		}
+
+		return;
+	}
+
+	if ( gpGlobals->time > m_reacquireTimestamp )
+		me->FireWeaponAtEnemy();
+
+	//
+	// Dodge.
+	// If sniping or crouching, stand still.
+	//
+	if ( m_shouldDodge && !me->IsUsingSniperRifle() && !m_crouchAndHold )
+	{
+		float range = (enemy->pev->origin - me->pev->origin).Length2D();
+
+		const float hysterisRange = 125.0f;		// (+/-) m_combatRange
+
+		float minRange = me->m_combatRange - hysterisRange;
+		float maxRange = me->m_combatRange + hysterisRange;
+
+		// move towards (or away from) enemy if we are using a knife, behind a corner, or we aren't very skilled
+		if ( me->GetProfile()->GetSkill() < 0.66f || !me->m_isEnemyVisible )
+		{
+			if ( range > maxRange )
+				me->MoveForward();
+			else if ( range < minRange )
+				me->MoveBackward();
+		}
+
+		// don't dodge if enemy is facing away
+		const float dodgeRange = 2000.0f;
+		if ( range > dodgeRange || !me->IsPlayerFacingMe( enemy ) )
+		{
+			m_dodgeState = STEADY_ON;
+			m_nextDodgeStateTimestamp = 0.0f;
+		}
+		else if ( gpGlobals->time >= m_nextDodgeStateTimestamp )
+		{
+			DodgeStateType next;
+
+			// select next dodge state that is different that our current one
+			do
+			{
+				// high-skill bots may jump when first engaging the enemy (if they are moving)
+				const float jumpChance = 33.3f;
+				if ( m_firstDodge && me->GetProfile()->GetSkill() > 0.5f && RANDOM_FLOAT( 0.0f, 100.0f ) < jumpChance &&
+					!(me->pev->velocity.LengthSquared() < 100.0f) )
+					next = (DodgeStateType)RANDOM_LONG( 0, 3 );
+				else
+					next = (DodgeStateType)RANDOM_LONG( 0, 2 );
+			}
+			while ( !m_firstDodge && next == m_dodgeState );
+
+			m_dodgeState = next;
+			m_nextDodgeStateTimestamp = gpGlobals->time + RANDOM_FLOAT( 0.3f, 1.0f );
+			m_firstDodge = false;
+		}
+
+		switch ( m_dodgeState )
+		{
+		case SLIDE_LEFT:
+			me->StrafeLeft();
+			break;
+		case SLIDE_RIGHT:
+			me->StrafeRight();
+			break;
+		case JUMP:
+			if ( me->m_isEnemyVisible )
+				me->Jump( false );
+			break;
+		}
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Finish attack
+ */
+void AttackState::OnExit( CCSBot *me )
+{
+	me->PrintIfWatched( "AttackState:OnExit()\n" );
+
+	m_crouchAndHold = false;
+
+	// clear any noises we heard during battle
+	me->m_noiseTimestamp = 0.0f;
+	me->ResetStuckMonitor();
+
+	// resume our original posture
+	me->PopPostureContext();
+
+	// put shield away
+	if ( me->HasShield() && me->m_bShieldDrawn )
+		me->SecondaryAttack();
+
+	me->m_isRapidFiring = false;
+	me->m_surpriseDelay = 0.0f;
+	me->m_lastPanicTime = 0.0f;
+}
+
+const char *AttackState::GetName() const
 {
 	return "Attack";
 }

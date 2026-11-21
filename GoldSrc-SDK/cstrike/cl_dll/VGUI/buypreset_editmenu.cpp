@@ -14,213 +14,293 @@
 
 using namespace vgui2;
 
-static CBuyPresetEditMenu* pMenu;
+static CBuyPresetEditMenu *pMenu;
 static int thePresetIndex;
 
+//--------------------------------------------------------------------------------------------------------------
+void ShowBuyPresetEditMenu( int presetIndex )
+{
+	if ( gViewPortInterface )
+	{
+		thePresetIndex = presetIndex;
+
+		MaintainBuyPresetInputFocus();
+
+		gViewPortInterface->HideVGUIMenu( 38 );
+		gViewPortInterface->ShowVGUIMenu( 39 );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
 class PresetNameTextEntry : public TextEntry
 {
 public:
-	PresetNameTextEntry( CBuyPresetEditMenu* parent, const char* name ) : TextEntry( parent, name ), m_pMenu( parent ) {}
-	void FireActionSignal() override;
+	PresetNameTextEntry( CBuyPresetEditMenu *parent, const char *name ) : TextEntry( parent, name )
+	{
+		m_pMenu = parent;
+	}
+
+	virtual void FireActionSignal( void )
+	{
+		TextEntry::FireActionSignal();
+		m_pMenu->SetDirty();
+	}
 
 private:
-	CBuyPresetEditMenu* m_pMenu;
+	CBuyPresetEditMenu *m_pMenu;
 };
 
-void PresetNameTextEntry::FireActionSignal()
-{
-	TextEntry::FireActionSignal();
-	m_pMenu->SetDirty();
-}
-
-void ShowBuyPresetEditMenu( int index )
-{
-	if ( !gViewPortInterface )
-		return;
-	thePresetIndex = index;
-	MaintainBuyPresetInputFocus();
-	gViewPortInterface->HideVGUIMenu( 38 );
-	gViewPortInterface->ShowVGUIMenu( 39 );
-}
-
-CBuyPresetEditMenu::CBuyPresetEditMenu( Panel* parent )
-	: CCSCareerBaseMenu( parent, "BuyPresetEditOutfitListMenu", false )
+//--------------------------------------------------------------------------------------------------------------
+CBuyPresetEditMenu::CBuyPresetEditMenu( Panel *parent ) : CCSCareerBaseMenu( parent, "BuyPresetEditOutfitListMenu", false )
 {
 	m_isDirty = false;
-	m_numValidChoices = 0;
-	m_selectedIndex = -1;
+
 	SetTitle( "#Cstrike_BuyPresetEditPresets", true );
 	m_pTitleLabel = new Label( this, "Title", "" );
 	m_pAcceptButton = new Button( this, "ok", "" );
+
 	m_pPresetName = new PresetNameTextEntry( this, "PresetName" );
-	for ( int i = 0; i < 5; ++i )
-		m_pChoicePanel[i] = new BuyPresetEditPanel( this, SharedVarArgs( "choice%d", i ),
-			"Resource/UI/BuyPresetEditPanel.res", i );
+	for ( int i = 0; i < NUM_PRESET_CHOICES; ++i )
+	{
+		m_pChoicePanel[i] = new BuyPresetEditPanel( this, SharedVarArgs( "choice%d", i ), "Resource/UI/BuyPresetEditPanel.res", i );
+	}
+
 	LoadControlSettings( "Resource/UI/BuyPresetEditSubMenu.res", NULL );
 }
 
-CBuyPresetEditMenu::~CBuyPresetEditMenu()
+//--------------------------------------------------------------------------------------------------------------
+CBuyPresetEditMenu::~CBuyPresetEditMenu( void )
 {
 	if ( this == pMenu )
+	{
 		pMenu = NULL;
-}
-
-void CBuyPresetEditMenu::SetDirty()
-{
-	m_isDirty = true;
-	m_pTitleLabel->SetText( "#Cstrike_BuyPresetEditPresetTitleDirty" );
-	m_pAcceptButton->SetEnabled( true );
-	m_numValidChoices = 0;
-	BuyPreset* preset = TheBuyPresets->GetEditPreset( thePresetIndex );
-	bool sawBlank = preset == NULL;
-	for ( int i = 0; i < 5; ++i )
-	{
-		const WeaponSet* set = preset ? preset->GetSet( i ) : NULL;
-		m_pChoicePanel[i]->SetWeaponSet( set, false );
-		m_pChoicePanel[i]->SetVisible( !sawBlank );
-		m_pChoicePanel[i]->SetPanelBgColor( m_selectedIndex == i ? m_selectedBgColor
-			: ( i & 1 ) ? m_normalBgColor : m_alternateBgColor );
-		if ( !set )
-			sawBlank = true;
-		else if ( !sawBlank )
-			++m_numValidChoices;
 	}
 }
 
-void CBuyPresetEditMenu::UpdateButtons()
+//--------------------------------------------------------------------------------------------------------------
+void CBuyPresetEditMenu::ApplySchemeSettings( IScheme *pScheme )
 {
-	m_pTitleLabel->SetText( m_isDirty ? "#Cstrike_BuyPresetEditPresetTitleDirty" : "#Cstrike_BuyPresetEditPresetTitle" );
-	m_pAcceptButton->SetEnabled( m_isDirty );
-	m_numValidChoices = 0;
-	BuyPreset* preset = TheBuyPresets->GetEditPreset( thePresetIndex );
-	bool sawBlank = preset == NULL;
-	for ( int i = 0; i < 5; ++i )
-	{
-		const WeaponSet* set = preset ? preset->GetSet( i ) : NULL;
-		m_pChoicePanel[i]->SetWeaponSet( set, false );
-		m_pChoicePanel[i]->SetVisible( !sawBlank );
-		m_pChoicePanel[i]->SetPanelBgColor( m_selectedIndex == i ? m_selectedBgColor
-			: ( i & 1 ) ? m_normalBgColor : m_alternateBgColor );
-		if ( !set )
-			sawBlank = true;
-		else if ( !sawBlank )
-			++m_numValidChoices;
-	}
-}
+	Frame::ApplySchemeSettings( pScheme );
 
-void CBuyPresetEditMenu::FinishEditingWeaponSet()
-{
-	BuyPreset* preset = TheBuyPresets->GetEditPreset( thePresetIndex );
-	if ( preset )
-		preset->ReplaceSet( m_selectedIndex, m_weaponSet );
-	if ( !m_weaponSet.m_armor && !m_weaponSet.m_defuser && !m_weaponSet.m_flashbangs
-		&& !m_weaponSet.m_HEGrenade && !m_weaponSet.m_helmet && !m_weaponSet.m_nightvision
-		&& !m_weaponSet.m_smokeGrenade && m_weaponSet.m_primaryWeapon.GetWeaponID() == WEAPON_NONE
-		&& !m_weaponSet.m_primaryWeapon.GetAmmoAmount() && m_weaponSet.m_secondaryWeapon.GetWeaponID() == WEAPON_NONE
-		&& !m_weaponSet.m_secondaryWeapon.GetAmmoAmount() )
-	{
-		preset = TheBuyPresets->GetEditPreset( thePresetIndex );
-		if ( preset )
-			preset->DeleteSet( m_selectedIndex );
-		m_selectedIndex = -1;
-		UpdateButtons();
-	}
-	m_selectedIndex = -1;
+	m_selectedFgColor = GetSchemeColor( "BrightControlText", pScheme );
+	m_selectedBgColor = GetSchemeColor( "SelectionBG", pScheme );
+	m_normalFgColor = GetSchemeColor( "BaseText", pScheme );
+	m_alternateFgColor = GetSchemeColor( "BaseText", pScheme );
+	m_normalBgColor = GetSchemeColor( "ControlDarkBG", pScheme );
+	m_alternateBgColor = GetSchemeColor( "ControlDarkBG", pScheme );
+
 	UpdateButtons();
 }
 
-void CBuyPresetEditMenu::EditFallback( int index )
-{
-	m_selectedIndex = index;
-	BuyPreset* preset = TheBuyPresets->GetEditPreset( thePresetIndex );
-	if ( !preset )
-		return;
-	const WeaponSet* set = preset->GetSet( m_selectedIndex );
-	if ( set )
-		m_weaponSet = *set;
-	else if ( m_selectedIndex == preset->GetNumSets() )
-		m_weaponSet.Reset();
-	UpdateButtons();
-}
-
-void CBuyPresetEditMenu::DeleteWeaponSet()
-{
-	BuyPreset* preset = TheBuyPresets->GetEditPreset( thePresetIndex );
-	if ( preset )
-		preset->DeleteSet( m_selectedIndex );
-	m_selectedIndex = -1;
-	UpdateButtons();
-}
-
-void CBuyPresetEditMenu::Update()
+//--------------------------------------------------------------------------------------------------------------
+void CBuyPresetEditMenu::Update( void )
 {
 	gEngfuncs.pfnClientCmd( "setpause\n" );
 	gViewPortInterface->CloseTutorTextWindow();
-	BuyPreset* preset = TheBuyPresets->GetEditPreset( thePresetIndex );
+
+	const BuyPreset *preset = TheBuyPresets->GetEditPreset( thePresetIndex );
 	if ( preset )
 	{
 		m_pPresetName->SetText( preset->GetName() );
 		m_originalBuyPreset = *preset;
 	}
 	else
-		m_originalBuyPreset = BuyPreset();
+	{
+		BuyPreset tmp;
+		m_originalBuyPreset = tmp;
+	}
+
 	m_isDirty = false;
 	m_selectedIndex = -1;
 	UpdateButtons();
 }
 
-void CBuyPresetEditMenu::ApplySchemeSettings( IScheme* scheme )
+//--------------------------------------------------------------------------------------------------------------
+void CBuyPresetEditMenu::SetDirty( void )
 {
-	Frame::ApplySchemeSettings( scheme );
-	m_selectedFgColor = GetSchemeColor( "BrightControlText", scheme );
-	m_selectedBgColor = GetSchemeColor( "SelectionBG", scheme );
-	m_normalFgColor = GetSchemeColor( "BaseText", scheme );
-	m_alternateFgColor = GetSchemeColor( "BaseText", scheme );
-	m_normalBgColor = GetSchemeColor( "ControlDarkBG", scheme );
-	m_alternateBgColor = GetSchemeColor( "ControlDarkBG", scheme );
+	m_isDirty = true;
+
 	UpdateButtons();
 }
 
-void CBuyPresetEditMenu::OnCommand( const char* command )
+//--------------------------------------------------------------------------------------------------------------
+void CBuyPresetEditMenu::UpdateButtons( void )
 {
-	char commandBuf[32] = {};
-	char args[2][32];
-	const char* next = SharedParse( command );
-	if ( next )
+	if ( m_isDirty )
 	{
-		_snprintf( commandBuf, sizeof( commandBuf ), "%s", SharedGetToken() );
-		commandBuf[sizeof( commandBuf ) - 1] = 0;
-		next = SharedParse( next );
+		m_pTitleLabel->SetText( "#Cstrike_BuyPresetEditPresetTitleDirty" );
+		m_pAcceptButton->SetEnabled( true );
 	}
-	int numArgs = 0;
-	for ( int i = 0; i < 2; ++i )
+	else
 	{
-		if ( next )
+		m_pTitleLabel->SetText( "#Cstrike_BuyPresetEditPresetTitle" );
+		m_pAcceptButton->SetEnabled( false );
+	}
+
+	bool sawBlank = false;
+	m_numValidChoices = 0;
+
+	const BuyPreset *preset = TheBuyPresets->GetEditPreset( thePresetIndex );
+	if ( !preset )
+	{
+		sawBlank = true;
+	}
+	for ( int i = 0; i < NUM_PRESET_CHOICES; ++i )
+	{
+		const WeaponSet *weaponSet = NULL;
+		if ( preset )
+			weaponSet = preset->GetSet( i );
+
+		if ( !weaponSet )
 		{
-			_snprintf( args[numArgs], sizeof( args[0] ), "%s", SharedGetToken() );
-			args[numArgs][sizeof( args[0] ) - 1] = 0;
-			++numArgs;
-			next = SharedParse( next );
+			m_pChoicePanel[i]->SetWeaponSet( NULL, false );
+		}
+		else
+		{
+			m_pChoicePanel[i]->SetWeaponSet( weaponSet, false );
+		}
+
+		m_pChoicePanel[i]->SetVisible( !sawBlank );
+
+		if ( m_selectedIndex == i )
+		{
+			m_pChoicePanel[i]->SetPanelBgColor( m_selectedBgColor );
+		}
+		else
+		{
+			if ( i & 1 )
+			{
+				m_pChoicePanel[i]->SetPanelBgColor( m_normalBgColor );
+			}
+			else
+			{
+				m_pChoicePanel[i]->SetPanelBgColor( m_alternateBgColor );
+			}
+		}
+
+		if ( !weaponSet )
+		{
+			sawBlank = true;
+		}
+
+		if ( !sawBlank )
+		{
+			++m_numValidChoices;
 		}
 	}
-	BuyPreset* preset = TheBuyPresets->GetEditPreset( thePresetIndex );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void CBuyPresetEditMenu::FinishEditingWeaponSet( void )
+{
+	BuyPreset *preset = TheBuyPresets->GetEditPreset( thePresetIndex );
+	if ( preset )
+		preset->ReplaceSet( m_selectedIndex, m_weaponSet );
+
+	if ( !m_weaponSet.m_armor &&
+		!m_weaponSet.m_defuser &&
+		!m_weaponSet.m_flashbangs &&
+		!m_weaponSet.m_HEGrenade &&
+		!m_weaponSet.m_helmet &&
+		!m_weaponSet.m_nightvision &&
+		!m_weaponSet.m_smokeGrenade &&
+		m_weaponSet.m_primaryWeapon.GetWeaponID() == WEAPON_NONE &&
+		!m_weaponSet.m_primaryWeapon.GetAmmoAmount() &&
+		m_weaponSet.m_secondaryWeapon.GetWeaponID() == WEAPON_NONE &&
+		!m_weaponSet.m_secondaryWeapon.GetAmmoAmount() )
+	{
+		DeleteWeaponSet();
+	}
+
+	m_selectedIndex = -1;
+
+	UpdateButtons();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void CBuyPresetEditMenu::EditFallback( int fallbackIndex )
+{
+	m_selectedIndex = fallbackIndex;
+	BuyPreset *preset = TheBuyPresets->GetEditPreset( thePresetIndex );
+	if ( !preset )
+		return;
+
+	const WeaponSet *weaponSet = preset->GetSet( m_selectedIndex );
+	if ( weaponSet )
+	{
+		m_weaponSet = *weaponSet;
+	}
+	else if ( m_selectedIndex == preset->GetNumSets() )
+	{
+		m_weaponSet.Reset();
+	}
+	UpdateButtons();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void CBuyPresetEditMenu::DeleteWeaponSet( void )
+{
+	BuyPreset *preset = TheBuyPresets->GetEditPreset( thePresetIndex );
+	if ( preset )
+		preset->DeleteSet( m_selectedIndex );
+	m_selectedIndex = -1;
+
+	UpdateButtons();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+void CBuyPresetEditMenu::OnCommand( const char *command )
+{
+	const int BufLen = 32;
+	char commandBuf[BufLen] = { 0 };
+
+	const int MaxArgs = 2;
+	char argBuf[MaxArgs][BufLen];
+	int numArgs = 0;
+
+	const char *remainder = SharedParse( command );
+	const char *token;
+
+	if ( remainder )
+	{
+		token = SharedGetToken();
+		_snprintf( commandBuf, BufLen, "%s", token );
+		remainder = SharedParse( remainder );
+	}
+	for ( int i = 0; i < MaxArgs; ++i )
+	{
+		if ( remainder )
+		{
+			token = SharedGetToken();
+			_snprintf( argBuf[numArgs++], BufLen, "%s", token );
+			remainder = SharedParse( remainder );
+		}
+	}
+
+	BuyPreset *preset = TheBuyPresets->GetEditPreset( thePresetIndex );
 	if ( !preset && stricmp( command, "Cancel" ) )
+	{
 		command = "vguicancel";
+	}
+
 	if ( !stricmp( commandBuf, "Cancel" ) )
 	{
-		if ( numArgs == 1 && !stricmp( args[0], "clear" ) )
+		if ( numArgs == 1 && !stricmp( argBuf[0], "clear" ) )
+		{
 			m_selectedIndex = -1;
+		}
 		UpdateButtons();
 		Frame::OnCommand( command );
 		return;
 	}
+
 	if ( !stricmp( command, "close_with_save_check" ) )
 	{
 		if ( m_isDirty )
 		{
-			CCareerQueryBox* box = new CCareerQueryBox( this, "BuyBoxQuitNoSave" );
-			box->AddActionSignalTarget( this );
-			box->ShowWindow();
+			CCareerQueryBox *pBox = new CCareerQueryBox( this, "BuyBoxQuitNoSave" );
+			pBox->AddActionSignalTarget( this );
+			pBox->ShowWindow();
 		}
 		else
 		{
@@ -231,60 +311,77 @@ void CBuyPresetEditMenu::OnCommand( const char* command )
 		Frame::OnCommand( command );
 		return;
 	}
+
 	if ( !stricmp( commandBuf, "open_edit_main_menu" ) )
 	{
-		if ( numArgs == 1 && !stricmp( args[0], "save" ) )
+		if ( numArgs == 1 && !stricmp( argBuf[0], "save" ) )
 		{
-			wchar_t name[64];
-			m_pPresetName->GetText( name, 64 );
-			preset->SetName( name );
+			wchar_t nameBuf[MaxBuyPresetName];
+			m_pPresetName->GetText( nameBuf, MaxBuyPresetName );
+			preset->SetName( nameBuf );
 		}
-		else if ( preset )
-			*preset = m_originalBuyPreset;
+		else
+		{
+			if ( preset )
+				*preset = m_originalBuyPreset;
+		}
 		ShowBuyPresetMainMenu( false, REOPEN_DONTCHANGE );
 		Frame::OnCommand( command );
 		return;
 	}
-	CCareerBaseBox* box = NULL;
+
 	if ( !stricmp( commandBuf, "primary" ) && numArgs == 1 )
 	{
-		EditFallback( atoi( args[0] ) );
-		box = new CWeaponSelectBox( this, &m_weaponSet, false );
+		EditFallback( atoi( argBuf[0] ) );
+		CCareerBaseBox *pBox = new CWeaponSelectBox( this, &m_weaponSet, false );
+		pBox->AddActionSignalTarget( this );
+		pBox->ShowWindow();
 	}
 	else if ( !stricmp( commandBuf, "secondary" ) && numArgs == 1 )
 	{
-		EditFallback( atoi( args[0] ) );
-		box = new CWeaponSelectBox( this, &m_weaponSet, true );
+		EditFallback( atoi( argBuf[0] ) );
+		CCareerBaseBox *pBox = new CWeaponSelectBox( this, &m_weaponSet, true );
+		pBox->AddActionSignalTarget( this );
+		pBox->ShowWindow();
 	}
 	else if ( !stricmp( commandBuf, "grenades" ) && numArgs == 1 )
 	{
-		EditFallback( atoi( args[0] ) );
-		box = new CGrenadeSelectBox( this, &m_weaponSet );
+		EditFallback( atoi( argBuf[0] ) );
+		CCareerBaseBox *pBox = new CGrenadeSelectBox( this, &m_weaponSet );
+		pBox->AddActionSignalTarget( this );
+		pBox->ShowWindow();
 	}
 	else if ( !stricmp( commandBuf, "equipment" ) && numArgs == 1 )
 	{
-		EditFallback( atoi( args[0] ) );
-		box = new CEquipmentSelectBox( this, &m_weaponSet );
+		EditFallback( atoi( argBuf[0] ) );
+		CCareerBaseBox *pBox = new CEquipmentSelectBox( this, &m_weaponSet );
+		pBox->AddActionSignalTarget( this );
+		pBox->ShowWindow();
 	}
 	else if ( !stricmp( commandBuf, "move" ) && numArgs == 2 )
 	{
-		int index = atoi( args[1] );
-		if ( index >= 0 && index < preset->GetNumSets() )
+		int sourceIndex = atoi( argBuf[1] );
+
+		int numSets = preset->GetNumSets();
+		if ( sourceIndex >= 0 && sourceIndex < numSets )
 		{
-			if ( !stricmp( args[0], "up" ) )
+			if ( !stricmp( argBuf[0], "up" ) )
 			{
 				if ( m_selectedIndex != 0 )
 				{
 					m_isDirty = true;
-					preset->SwapSet( index, index - 1 );
+					preset->SwapSet( sourceIndex, sourceIndex - 1 );
 					m_selectedIndex = -1;
 				}
 			}
-			else if ( !stricmp( args[0], "down" ) && index < preset->GetNumSets() - 1 )
+			else if ( !stricmp( argBuf[0], "down" ) )
 			{
-				m_isDirty = true;
-				preset->SwapSet( index, index + 1 );
-				m_selectedIndex = -1;
+				if ( sourceIndex < numSets - 1 )
+				{
+					m_isDirty = true;
+					preset->SwapSet( sourceIndex, sourceIndex + 1 );
+					m_selectedIndex = -1;
+				}
 			}
 			UpdateButtons();
 		}
@@ -294,11 +391,7 @@ void CBuyPresetEditMenu::OnCommand( const char* command )
 		m_isDirty = true;
 		FinishEditingWeaponSet();
 	}
-	if ( box )
-	{
-		box->AddActionSignalTarget( this );
-		box->ShowWindow();
-	}
+
 	if ( !stricmp( command, "vguicancel" ) )
 	{
 		*preset = m_originalBuyPreset;

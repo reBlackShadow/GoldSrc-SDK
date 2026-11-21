@@ -6,7 +6,7 @@
 #include "tutor.h"
 #include "tutor_cs_tutor.h"
 
-CBaseTutor* TheTutor = NULL;
+CBaseTutor *TheTutor = NULL;
 
 cvar_t cv_tutor_message_repeats = { "_tutor_message_repeats", "5", FCVAR_SERVER };
 cvar_t cv_tutor_debug_level = { "_tutor_debug_level", "0", FCVAR_SERVER };
@@ -29,13 +29,18 @@ void InstallTutor( bool start )
 		delete TheTutor;
 		TheTutor = NULL;
 	}
+
 	if ( start )
+	{
 		TheTutor = new CCSTutor;
+	}
+
 	s_tutorDisabledThisGame = false;
 	s_nextCvarCheckTime = gpGlobals->time;
 }
 
-void Tutor_RegisterCVars()
+
+void Tutor_RegisterCVars( void )
 {
 	CVAR_REGISTER( &cv_tutor_message_repeats );
 	CVAR_REGISTER( &cv_tutor_debug_level );
@@ -49,49 +54,65 @@ void Tutor_RegisterCVars()
 	CVAR_REGISTER( &cv_tutor_hint_interval_time );
 }
 
-void MonitorTutorStatus()
+
+void MonitorTutorStatus( void )
 {
-	static cvar_t* tutor_enable = NULL;
+	static cvar_t *tutor_enable = NULL;
 	static bool tutor_enableCvarExists = true;
-	if ( !tutor_enableCvarExists || !(s_nextCvarCheckTime <= gpGlobals->time) )
+
+	if ( !tutor_enableCvarExists || !( s_nextCvarCheckTime <= gpGlobals->time ) )
 		return;
+
 	if ( tutor_enable == NULL )
 	{
 		tutor_enable = CVAR_GET_POINTER( "tutor_enable" );
 		if ( tutor_enable == NULL )
+		{
 			tutor_enableCvarExists = false;
+		}
 	}
-	bool enabled = tutor_enableCvarExists && !s_tutorDisabledThisGame && tutor_enable->value > 0;
-	int humans = 0;
+
+	bool shouldTutorBeOn = tutor_enableCvarExists && !s_tutorDisabledThisGame && tutor_enable->value > 0;
+
+	int numHumans = 0;
 	for ( int i = 1; i <= gpGlobals->maxClients; i++ )
 	{
-		CBasePlayer* player = (CBasePlayer*)UTIL_PlayerByIndex( i );
-		if ( player != NULL && !player->IsBot() )
-			humans++;
+		CBasePlayer *pPlayer = (CBasePlayer *)UTIL_PlayerByIndex( i );
+		if ( pPlayer != NULL && !pPlayer->IsBot() )
+			numHumans++;
 	}
-	if ( humans > 1 )
+
+	if ( numHumans > 1 )
 	{
-		if ( enabled )
+		if ( shouldTutorBeOn )
 			s_tutorDisabledThisGame = true;
-		enabled = false;
+		shouldTutorBeOn = false;
 	}
-	if ( enabled )
+
+	if ( shouldTutorBeOn )
 	{
 		if ( TheTutor == NULL )
 		{
-			CBasePlayer* player = UTIL_GetLocalPlayer();
-			if ( player != NULL )
-				ClientPrint( player->pev, HUD_PRINTCENTER, "#CZero_Tutor_Turned_On" );
+			CBasePlayer *localPlayer = UTIL_GetLocalPlayer();
+			if ( localPlayer != NULL )
+			{
+				ClientPrint( localPlayer->pev, HUD_PRINTCENTER, "#CZero_Tutor_Turned_On" );
+			}
+
 			TheTutor = new CCSTutor;
 		}
 	}
 	else if ( TheTutor != NULL )
 	{
-		CBasePlayer* player = UTIL_GetLocalPlayer();
-		if ( player != NULL )
-			ClientPrint( player->pev, HUD_PRINTCENTER, "#CZero_Tutor_Turned_Off" );
+		CBasePlayer *localPlayer = UTIL_GetLocalPlayer();
+		if ( localPlayer != NULL )
+		{
+			ClientPrint( localPlayer->pev, HUD_PRINTCENTER, "#CZero_Tutor_Turned_Off" );
+		}
+
 		delete TheTutor;
 		TheTutor = NULL;
 	}
+
 	s_nextCvarCheckTime = gpGlobals->time + 1.0f;
 }

@@ -8,11 +8,11 @@ class CBaseEntity;
 class CBaseTutorState
 {
 public:
-	CBaseTutorState();
-	virtual ~CBaseTutorState();
-	virtual int CheckForStateTransition( GameEventType event, CBaseEntity* entity, CBaseEntity* other ) = 0;
-	virtual char* GetStateString() = 0;
-	int GetType();
+	CBaseTutorState( void );
+	virtual ~CBaseTutorState( void );
+	virtual int CheckForStateTransition( GameEventType event, CBaseEntity *entity, CBaseEntity *other ) = 0;
+	virtual char *GetStateString( void ) = 0;
+	int GetType( void );
 
 protected:
 	int m_type;
@@ -21,15 +21,15 @@ protected:
 class CBaseTutorStateSystem
 {
 public:
-	CBaseTutorStateSystem();
-	virtual ~CBaseTutorStateSystem();
-	virtual bool UpdateState( GameEventType event, CBaseEntity* entity, CBaseEntity* other ) = 0;
-	virtual char* GetCurrentStateString() = 0;
-	int GetCurrentStateType();
+	CBaseTutorStateSystem( void );
+	virtual ~CBaseTutorStateSystem( void );
+	virtual bool UpdateState( GameEventType event, CBaseEntity *entity, CBaseEntity *other ) = 0;
+	virtual char *GetCurrentStateString( void ) = 0;
+	int GetCurrentStateType( void );
 
 protected:
-	virtual CBaseTutorState* ConstructNewState( int stateType ) = 0;
-	CBaseTutorState* m_currentState;
+	virtual CBaseTutorState *ConstructNewState( int stateType ) = 0;
+	CBaseTutorState *m_currentState;
 };
 
 #endif

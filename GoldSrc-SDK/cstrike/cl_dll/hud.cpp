@@ -30,6 +30,7 @@
 #include "../public/game_controls/iviewportmsgs.h"
 #include "VGUI/icstrikeviewport.h"
 #include "VGUI/icstrikeviewportmsgs.h"
+#include "VGUI/careermenus.h"
 #include "../game_shared/voice_status.h"
 #include "particleman.h"
 #include "vgui/ISurface.h"
@@ -61,8 +62,6 @@ extern vgui2::HFont _font;
 
 const char* GetStringTeamColor( int team );
 void StudioSetShadowSprite( int sprite );
-void ShowCareerMatchEndMenu( int ctWins, int tWins, int neededWins, int winBy, int roundResult );
-void ShowCareerRoundEndMenu( int ctWins, int tWins, int neededWins, int winBy, int roundResult );
 
 class CCStrikeVoiceStatusHelper : public IVoiceStatusHelper
 {

@@ -1,234 +1,354 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose:
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
 #include "cs_bot.h"
 #include "cs_bot_manager.h"
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Follow our leader
+ */
+void FollowState::OnEnter( CCSBot *me )
+{
+	me->StandUp();
+	me->Run();
+	me->DestroyPath();
+
+	m_isStopped = false;
+	m_stoppedTimestamp = 0.0f;
+
+	// to force immediate repath
+	m_lastLeaderPos = Vector( -100000000.0f, -100000000.0f, -100000000.0f );
+
+	m_lastSawLeaderTime = 0.0f;
+
+	// set re-pathing frequency
+	m_repathInterval.Invalidate();
+
+	m_isSneaking = false;
+
+	m_walkTime.Invalidate();
+	m_isAtWalkSpeed = false;
+
+	m_leaderMotionState = INVALID;
+	m_idleTimer.Start( RANDOM_FLOAT( 2.0f, 5.0f ) );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Determine the leader's motion state by tracking his speed
+ */
+void FollowState::ComputeLeaderMotionState( float leaderSpeed )
+{
+	// walk = 130, run = 250
+	const float runWalkThreshold = 140.0f;
+	const float walkStopThreshold = 10.0f; // 120.0f;
+	LeaderMotionStateType prevState = m_leaderMotionState;
+	if ( leaderSpeed > runWalkThreshold )
+	{
+		m_leaderMotionState = RUNNING;
+		m_isAtWalkSpeed = false;
+	}
+	else if ( leaderSpeed > walkStopThreshold )
+	{
+		// track when began to walk
+		if ( !m_isAtWalkSpeed )
+		{
+			m_walkTime.Start();
+			m_isAtWalkSpeed = true;
+		}
+
+		const float minWalkTime = 0.25f;
+		if ( m_walkTime.GetElapsedTime() > minWalkTime )
+		{
+			m_leaderMotionState = WALKING;
+		}
+	}
+	else
+	{
+		m_leaderMotionState = STOPPED;
+		m_isAtWalkSpeed = false;
+	}
+
+	// track time spent in this motion state
+	if ( prevState != m_leaderMotionState )
+	{
+		m_leaderMotionStateTime.Start();
+		m_waitTime = RANDOM_FLOAT( 1.0f, 3.0f );
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Functor to collect all areas in the forward direction of the given player within a radius
+ */
 class FollowTargetCollector
 {
 public:
 #if defined( _MSC_VER )
 #pragma warning( suppress : 26495 )
 #endif
-	FollowTargetCollector( CBaseEntity* leader )
+	FollowTargetCollector( CBaseEntity *player )
 	{
-		m_leader = leader;
-		m_direction = leader->pev->velocity.Make2D();
-		float speed = m_direction.Length();
-		if ( speed <= 0.0f )
-			m_direction = Vector2D( 1.0f, 0.0f );
-		else
-			m_direction = m_direction / speed;
-		if ( speed < 100.0f )
+		m_player = player;
+
+		m_forward = player->pev->velocity.Make2D();
+		float speed = m_forward.NormalizeInPlace();
+
+		const float walkSpeed = 100.0f;
+		if ( speed < walkSpeed )
 		{
-			m_direction = Vector2D( 0.0f, 0.0f );
-			m_target = leader->pev->origin.Make2D();
+			m_forward = Vector2D( 0.0f, 0.0f );
+			m_cutoff = player->pev->origin.Make2D();
 		}
 		else
 		{
 			float distance = speed > 200.0f ? 300.0f : speed * 1.5f;
-			m_target = leader->pev->origin.Make2D() + m_direction * distance;
+			m_cutoff = player->pev->origin.Make2D() + m_forward * distance;
 		}
-		m_count = 0;
+
+		m_targetAreaCount = 0;
 	}
 
-	bool operator()( CNavArea* area )
+	enum { MAX_TARGET_AREAS = 128 };
+
+	bool operator()( CNavArea *area )
 	{
-		if ( m_count > 127 )
+		if ( m_targetAreaCount >= MAX_TARGET_AREAS )
 			return false;
+
+		// only use two-way connections
 		if ( !area->GetParent() || area->IsConnected( area->GetParent(), NUM_DIRECTIONS ) )
 		{
-			bool collect = m_direction.x > -0.01f && m_direction.x < 0.01f
-				&& m_direction.y > -0.01f && m_direction.y < 0.01f;
-			if ( !collect )
+			if ( m_forward.x > -0.01f && m_forward.x < 0.01f && m_forward.y > -0.01f && m_forward.y < 0.01f )
 			{
-				Vector2D direction = area->GetCenter()->Make2D() - m_target;
-				float length = direction.Length();
-				if ( length <= 0.0f )
-					direction = Vector2D( 1.0f, 0.0f );
-				else
-					direction = direction / length;
-				collect = DotProduct( direction, m_direction ) > 0.7071f;
-			}
-			if ( collect )
-				m_area[m_count++] = area;
-		}
-		return m_count <= 127;
-	}
-
-	CBaseEntity*	m_leader;
-	Vector2D		m_direction;
-	Vector2D		m_target;
-	CNavArea*		m_area[128];
-	int				m_count;
-};
-
-void FollowState::OnEnter( CCSBot* bot )
-{
-	bot->StandUp();
-	bot->Run();
-	bot->m_pathLength = 0;
-	bot->m_ladder = NULL;
-	m_initialFollowFlag = 0;
-	m_initialFollowValue = 0;
-	m_leaderPosition = Vector( -100000000.0f, -100000000.0f, -100000000.0f );
-	m_lastSawLeader = 0.0f;
-	m_repathTimer.Invalidate();
-	m_sneaking = false;
-	m_walkHysteresisTimer.Invalidate();
-	m_hysteresisStarted = false;
-	m_leaderMotion = 0;
-	m_boredTimer.Start( RANDOM_FLOAT( 2.0f, 5.0f ) );
-}
-
-void FollowState::OnExit( CCSBot* )
-{
-}
-
-void FollowState::OnUpdate( CCSBot* bot )
-{
-	if ( !m_leader || !m_leader->IsAlive() )
-	{
-		bot->Idle();
-		return;
-	}
-	if ( bot->m_bHasC4 && ( bot->m_signals.GetState() & SIGNAL_BOMB ) )
-	{
-		bot->m_task = CCSBot::TASK_PLANT_BOMB;
-		bot->m_taskEntity = NULL;
-		bot->PlantBomb();
-		bot->GetChatter()->PlantingTheBomb( bot->GetPlace() );
-		return;
-	}
-	bot->UpdateLookAround( false );
-	if ( bot->pev->velocity.LengthSquared() >= 100.0f )
-		m_boredTimer.Start( RANDOM_FLOAT( 2.0f, 5.0f ) );
-	float speed = m_leader->pev->velocity.Length2D();
-	ComputeLeaderMotionState( speed );
-	bool visible = bot->IsVisible( &m_leader->pev->origin, false );
-	if ( visible )
-		m_lastSawLeader = gpGlobals->time;
-	if ( ( m_leader->pev->origin - bot->pev->origin ).LengthSquared() > 562500.0f )
-		m_sneaking = false;
-	else if ( visible )
-	{
-		if ( m_leaderMotion == 2 )
-			m_sneaking = true;
-		else if ( m_sneaking && m_leaderMotion == 3 )
-			m_sneaking = false;
-	}
-	if ( gpGlobals->time - m_lastSawLeader > 20.0f )
-		m_sneaking = false;
-	if ( m_sneaking )
-		bot->Walk();
-	else
-		bot->Run();
-	if ( !bot->m_pathLength && m_leaderMotion == 1
-		&& m_motionChangedTimer.GetElapsedTime() > m_nextStopHideDelay )
-	{
-		m_nextStopHideDelay += RANDOM_FLOAT( 1.0f, 3.0f );
-		if ( ( m_leader->pev->origin - bot->pev->origin ).LengthSquared() < 62500.0f
-			&& bot->TryToHide( NULL, -1.0f, 250.0f, false, true ) )
-		{
-			bot->ResetStuckMonitor();
-			return;
-		}
-	}
-	bool bored = m_boredTimer.IsElapsed();
-	if ( bored )
-		m_sneaking = true;
-	if ( speed <= 100.0f || m_leaderMotion == 1 )
-	{
-		if ( bot->UpdatePathMovement( false ) != 0 )
-		{
-			bot->m_pathLength = 0;
-			bot->m_ladder = NULL;
-		}
-		if ( !bored )
-			return;
-	}
-	else if ( bot->UpdatePathMovement( false ) != 0 )
-	{
-		bored = true;
-		bot->m_pathLength = 0;
-		bot->m_ladder = NULL;
-	}
-	if ( m_repathTimer.IsElapsed() )
-	{
-		m_leaderPosition = m_leader->pev->origin;
-		bot->ResetStuckMonitor();
-		float range = speed > 200.0f ? 600.0f : 400.0f;
-		FollowTargetCollector collector( m_leader );
-		CNavArea* nearest = TheNavAreaGrid.GetNearestNavArea( &m_leaderPosition, false );
-		SearchSurroundingAreas( nearest, &m_leaderPosition, collector, range );
-		if ( cv_bot_debug.value > 0.0f )
-			for ( int i = 0; i < collector.m_count; ++i )
-				collector.m_area[i]->Draw( 255, 0, 0, 2 );
-		if ( collector.m_count )
-		{
-			CNavArea* area;
-			if ( m_boredTimer.IsElapsed() )
-			{
-				area = collector.m_area[RANDOM_LONG( 0, collector.m_count - 1 )];
-				bot->PrintIfWatched( "%4.1f: Bored. Repathing to a new nearby area\n", gpGlobals->time );
+				m_targetArea[ m_targetAreaCount++ ] = area;
 			}
 			else
 			{
-				bot->PrintIfWatched( "%4.1f: Repathing to stay with leader.\n", gpGlobals->time );
-				area = NULL;
-				float shortest = 10000000000.0f;
-				for ( int i = 0; i < collector.m_count; ++i )
-				{
-					Vector close;
-					collector.m_area[i]->GetClosestPointOnArea( &bot->pev->origin, &close );
-					float distance = ( bot->pev->origin - close ).LengthSquared();
-					if ( distance < shortest )
-					{
-						shortest = distance;
-						area = collector.m_area[i];
-					}
-				}
-			}
-			if ( !bot->ComputePath( area, NULL, FASTEST_ROUTE ) )
-				bot->PrintIfWatched( "Pathfind to leader failed.\n" );
-			m_repathTimer.Start( 0.5f );
-			m_boredTimer.Reset();
-		}
-	}
-}
+				// collect areas in the direction of the player's forward motion
+				Vector2D to = area->GetCenter()->Make2D() - m_cutoff;
+				to.NormalizeInPlace();
 
-void FollowState::ComputeLeaderMotionState( float speed )
-{
-	int previous = m_leaderMotion;
-	if ( speed > 140.0f )
-	{
-		m_leaderMotion = 3;
-		m_hysteresisStarted = false;
+				if ( DotProduct( to, m_forward ) > 0.7071f )
+					m_targetArea[ m_targetAreaCount++ ] = area;
+			}
+		}
+
+		return (m_targetAreaCount < MAX_TARGET_AREAS);
 	}
-	else if ( !( speed > 10.0f ) )
+
+	CBaseEntity *m_player;
+	Vector2D m_forward;
+	Vector2D m_cutoff;
+
+	CNavArea *m_targetArea[ MAX_TARGET_AREAS ];
+	int m_targetAreaCount;
+};
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Follow our leader
+ * @todo Clean up this nasty mess
+ */
+void FollowState::OnUpdate( CCSBot *me )
+{
+	// if we lost our leader, give up
+	if ( !m_leader || !m_leader->IsAlive() )
 	{
-		m_leaderMotion = 1;
-		m_hysteresisStarted = false;
+		me->Idle();
+		return;
+	}
+
+	// if we are carrying the bomb and at a bombsite, plant
+	if ( me->m_bHasC4 && (me->m_signals.GetState() & SIGNAL_BOMB) )
+	{
+		// plant it
+		me->SetTask( CCSBot::PLANT_BOMB );
+		me->PlantBomb();
+
+		// radio to the team
+		me->GetChatter()->PlantingTheBomb( me->GetPlace() );
+
+		return;
+	}
+
+	// look around
+	me->UpdateLookAround( false );
+
+	// if we are moving, we are not idle
+	if ( me->pev->velocity.LengthSquared() >= 100.0f )
+		m_idleTimer.Start( RANDOM_FLOAT( 2.0f, 5.0f ) );
+
+	// compute the leader's speed
+	float leaderSpeed = Vector2D( m_leader->pev->velocity.x, m_leader->pev->velocity.y ).Length();
+
+	// determine our leader's movement state
+	ComputeLeaderMotionState( leaderSpeed );
+
+	// track whether we can see the leader
+	bool isLeaderVisible;
+	if ( me->IsVisible( &m_leader->pev->origin, false ) )
+	{
+		m_lastSawLeaderTime = gpGlobals->time;
+		isLeaderVisible = true;
 	}
 	else
 	{
-		if ( !m_hysteresisStarted )
-		{
-			m_hysteresisStarted = true;
-			m_walkHysteresisTimer.Start();
-		}
-		if ( !m_walkHysteresisTimer.HasStarted() || m_walkHysteresisTimer.GetElapsedTime() > 0.25f )
-			m_leaderMotion = 2;
+		isLeaderVisible = false;
 	}
 
-	if ( previous != m_leaderMotion )
+	// determine whether we should sneak or not
+	const float farAwayRange = 750.0f;
+	if ( (m_leader->pev->origin - me->pev->origin).IsLengthGreaterThan( farAwayRange ) )
 	{
-		m_motionChangedTimer.Start();
-		m_nextStopHideDelay = RANDOM_FLOAT( 1.0f, 3.0f );
+		// far away from leader - run to catch up
+		m_isSneaking = false;
+	}
+	else if ( isLeaderVisible )
+	{
+		// if we see leader walking and we are nearby, walk
+		if ( m_leaderMotionState == WALKING )
+			m_isSneaking = true;
+
+		// if we are sneaking and our leader starts running, stop sneaking
+		if ( m_isSneaking && m_leaderMotionState == RUNNING )
+			m_isSneaking = false;
+	}
+
+	// if we haven't seen the leader for a long time, run
+	const float longTime = 20.0f;
+	if ( gpGlobals->time - m_lastSawLeaderTime > longTime )
+		m_isSneaking = false;
+
+	if ( m_isSneaking )
+		me->Walk();
+	else
+		me->Run();
+
+	bool repath = false;
+
+	// if the leader has stopped, hide nearby
+	const float nearLeaderRange = 250.0f;
+	if ( !me->m_pathLength && m_leaderMotionState == STOPPED && m_leaderMotionStateTime.GetElapsedTime() > m_waitTime )
+	{
+		// throttle how often this check occurs
+		m_waitTime += RANDOM_FLOAT( 1.0f, 3.0f );
+
+		// the leader has stopped - if we are close to him, take up a hiding spot
+		if ( (m_leader->pev->origin - me->pev->origin).IsLengthLessThan( nearLeaderRange ) )
+		{
+			const float hideRange = 250.0f;
+			if ( me->TryToHide( NULL, -1.0f, hideRange, false, true ) )
+			{
+				me->ResetStuckMonitor();
+				return;
+			}
+		}
+	}
+
+	// if we have been idle for awhile, move
+	if ( m_idleTimer.IsElapsed() )
+	{
+		repath = true;
+
+		// always walk when we move such a short distance
+		m_isSneaking = true;
+	}
+
+	// if our leader has moved, repath (don't repath if leading is stopping)
+	if ( leaderSpeed > 100.0f && m_leaderMotionState != STOPPED )
+	{
+		repath = true;
+	}
+
+	// move along our path
+	if ( me->UpdatePathMovement( false ) != CCSBot::PROGRESSING )
+	{
+		me->DestroyPath();
+	}
+
+	// recompute our path if necessary
+	if ( repath && m_repathInterval.IsElapsed() )
+	{
+		// recompute our path to keep us near our leader
+		m_lastLeaderPos = m_leader->pev->origin;
+
+		me->ResetStuckMonitor();
+
+		const float runSpeed = 200.0f;
+
+		const float collectRange = (leaderSpeed > runSpeed) ? 600.0f : 400.0f;		// 400, 200
+		FollowTargetCollector collector( m_leader );
+		SearchSurroundingAreas( TheNavAreaGrid.GetNearestNavArea( &m_lastLeaderPos, false ), &m_lastLeaderPos, collector, collectRange );
+
+		if ( cv_bot_debug.value > 0.0f )
+		{
+			for ( int i = 0; i < collector.m_targetAreaCount; ++i )
+				collector.m_targetArea[i]->Draw( 255, 0, 0, 2 );
+		}
+
+		// move to one of the collected areas
+		if ( collector.m_targetAreaCount )
+		{
+			CNavArea *target = NULL;
+
+			// if we are idle, pick a random area
+			if ( m_idleTimer.IsElapsed() )
+			{
+				target = collector.m_targetArea[ RANDOM_LONG( 0, collector.m_targetAreaCount - 1 ) ];
+				me->PrintIfWatched( "%4.1f: Bored. Repathing to a new nearby area\n", gpGlobals->time );
+			}
+			else
+			{
+				me->PrintIfWatched( "%4.1f: Repathing to stay with leader.\n", gpGlobals->time );
+
+				// find closest area to where we are
+				CNavArea *area;
+				float closeRangeSq = 10000000000.0f;
+				Vector close;
+
+				for ( int a = 0; a < collector.m_targetAreaCount; ++a )
+				{
+					area = collector.m_targetArea[a];
+
+					area->GetClosestPointOnArea( &me->pev->origin, &close );
+
+					float rangeSq = (me->pev->origin - close).LengthSquared();
+					if ( rangeSq < closeRangeSq )
+					{
+						target = area;
+						closeRangeSq = rangeSq;
+					}
+				}
+			}
+
+			if ( !me->ComputePath( target, NULL, FASTEST_ROUTE ) )
+				me->PrintIfWatched( "Pathfind to leader failed.\n" );
+
+			// throttle how often we repath
+			m_repathInterval.Start( 0.5f );
+
+			m_idleTimer.Reset();
+		}
 	}
 }
 
-const char* FollowState::GetName() const
+//--------------------------------------------------------------------------------------------------------------
+void FollowState::OnExit( CCSBot * )
+{
+}
+
+const char *FollowState::GetName() const
 {
 	return "Follow";
 }

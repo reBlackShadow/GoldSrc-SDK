@@ -1,3 +1,12 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose:
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
@@ -7,232 +16,37 @@
 #include "bot_profile.h"
 #include <algorithm>
 
-void CCSBot::UpdateLookAt( void )
-{
-	Vector direction = m_lookAtPosition - (pev->origin + pev->view_ofs);
-	Vector angles = UTIL_VecToAngles( direction );
-	m_desiredYaw = angles.y;
-	m_desiredPitch = 360.0f - angles.x;
-}
-
-void CCSBot::SetLookAt( const char *description, const Vector *position, PriorityType priority,
-	float duration, bool clearIfClose, float tolerance )
-{
-	if ( position == NULL )
-		return;
-	if ( m_lookAtState != 0 && m_lookAtPriority > priority )
-		return;
-	if ( m_lookAtState != 0 &&
-		abs( static_cast<int>(position->x - m_lookAtPosition.x) ) < 10 &&
-		abs( static_cast<int>(position->y - m_lookAtPosition.y) ) < 10 &&
-		abs( static_cast<int>(position->z - m_lookAtPosition.z) ) < 10 )
-	{
-		m_lookAtDuration = duration;
-		if ( m_lookAtPriority < priority )
-			m_lookAtPriority = priority;
-	}
-	else
-	{
-		m_lookAtPosition = *position;
-		m_lookAtDuration = duration;
-		m_lookAtState = 1;
-		m_lookAtPriority = priority;
-	}
-	m_lookAtClearIfClose = clearIfClose;
-	m_lookAtTolerance = tolerance;
-	m_lookAtDescription = description;
-}
-
-void CCSBot::InhibitLookAround( float duration )
-{
-	m_inhibitLookAroundTimestamp = gpGlobals->time + duration;
-}
-
-void CCSBot::UpdatePeripheralVision( void )
-{
-	if ( gpGlobals->time - m_peripheralVisionTimestamp < 0.29f )
-		return;
-	m_peripheralVisionTimestamp = gpGlobals->time;
-	if ( m_spotEncounter )
-	{
-		for ( SpotOrderList::const_iterator it = m_spotEncounter->spotList.begin(); it != m_spotEncounter->spotList.end(); ++it )
-		{
-			Vector position = *it->spot->GetPosition();
-			position.z += 36.0f;
-			if ( IsVisible( &position, CHECK_FOV ) )
-				SetHidingSpotCheckTimestamp( it->spot );
-		}
-	}
-}
-
-bool CCSBot::IsVisible( const Vector *position, bool testFOV ) const
-{
-	if ( m_blindUntilTime > gpGlobals->time ||
-		(testFOV && !const_cast<CCSBot *>(this)->FInViewCone( const_cast<Vector *>(position) )) )
-		return false;
-	m_eyePosition = pev->origin + pev->view_ofs;
-	if ( TheBots->IsLineBlockedBySmoke( &m_eyePosition, position ) )
-		return false;
-	TraceResult trace;
-	UTIL_TraceLine( m_eyePosition, *position, ignore_monsters, ignore_glass, ENT( pev ), &trace );
-	return trace.flFraction == 1.0f;
-}
-
-bool CCSBot::IsVisible( CBasePlayer *player, bool testFOV, unsigned char *visibleParts ) const
-{
-	unsigned char parts = IsVisible( &player->pev->origin, testFOV ) ? CHEST : NONE;
-	Vector position = player->pev->origin;
-	position.z += 25.0f;
-	if ( IsVisible( &position, testFOV ) )
-		parts |= HEAD;
-	position.z = player->pev->origin.z + ((player->pev->flags & FL_DUCKING) ? -14.0f : -34.0f);
-	if ( IsVisible( &position, testFOV ) )
-		parts |= FEET;
-	Vector2D direction = (player->pev->origin - pev->origin).Make2D();
-	direction.NormalizeInPlace();
-	Vector2D side( -direction.y * 13.0f, direction.x * 13.0f );
-	position = player->pev->origin + Vector( side.x, side.y, 0.0f );
-	if ( IsVisible( &position, testFOV ) )
-		parts |= LEFT_SIDE;
-	position.x = player->pev->origin.x - side.x;
-	position.y = player->pev->origin.y - side.y;
-	if ( IsVisible( &position, testFOV ) )
-		parts |= RIGHT_SIDE;
-	if ( visibleParts )
-		*visibleParts = parts;
-	return parts != NONE;
-}
-
-void CCSBot::UpdateReactionQueue( void )
-{
-	if ( cv_bot_zombie.value > 0.0f )
-		return;
-	CBasePlayer *enemy = FindMostDangerousThreat();
-	int index = m_reactionWriteIndex;
-	Reaction &reaction = m_reactionQueue[index];
-	reaction.enemy = enemy;
-	if ( enemy )
-	{
-		CBasePlayerWeapon *weapon = static_cast<CBasePlayerWeapon *>(enemy->m_pActiveItem);
-		reaction.reloading = weapon && weapon->m_fInReload != 0;
-		reaction.shield = enemy->HasShield() && enemy->m_bShieldDrawn;
-	}
-	else
-	{
-		reaction.reloading = false;
-		reaction.shield = false;
-	}
-	if ( ++m_reactionWriteIndex > 19 )
-		m_reactionWriteIndex = 0;
-	if ( m_reactionCount <= 19 )
-		++m_reactionCount;
-	float reactionTime = std::min( GetProfile()->GetReactionTime(), 20.0f * g_flBotFullThinkInterval - 0.01f );
-	int recognized = index - static_cast<int>(reactionTime / g_flBotFullThinkInterval + 0.5f);
-	m_recognizedIndex = static_cast<unsigned char>(recognized + (recognized < 0 ? 20 : 0));
-}
-
-CBasePlayer *CCSBot::GetRecognizedEnemy( void )
-{
-	if ( m_recognizedIndex >= m_reactionCount )
-		return NULL;
-	return static_cast<CBasePlayer *>(static_cast<CBaseEntity *>(m_reactionQueue[m_recognizedIndex].enemy));
-}
-
-bool CCSBot::IsRecognizedEnemyReloading( void )
-{
-	return m_recognizedIndex < m_reactionCount && m_reactionQueue[m_recognizedIndex].reloading;
-}
-
-bool CCSBot::IsRecognizedEnemyProtectedByShield( void )
-{
-	return m_recognizedIndex < m_reactionCount && m_reactionQueue[m_recognizedIndex].shield;
-}
-
-float CCSBot::GetRangeToNearestRecognizedEnemy( void )
-{
-	CBasePlayer *enemy = GetRecognizedEnemy();
-	return enemy ? (pev->origin - enemy->pev->origin).Length() : 100000000.0f;
-}
-
-void CCSBot::Blind( float duration, float holdTime, float fadeTime, int alpha )
-{
-	CBasePlayer::Blind( duration, holdTime, fadeTime, alpha );
-	PrintIfWatched( "I'm blind!\n" );
-	if ( RANDOM_FLOAT( 0.0f, 100.0f ) < 33.3f )
-	{
-		BotStatement *statement = new BotStatement( &m_chatter, BOT_STATEMENT_SAY, 1.0f );
-		statement->AppendPhrase( TheBotPhrases->GetPhrase( "Blinded" ) );
-		m_chatter.AddStatement( statement );
-	}
-	m_blindMoveDirection = RANDOM_LONG( 1, 5 );
-	m_blindFire = RANDOM_FLOAT( 0.0f, 100.0f ) < 10.0f;
-	AdjustSafeTime();
-}
-
-bool CCSBot::BendLineOfSight( const Vector *eye, const Vector *target, Vector *visible ) const
-{
-	Vector raisedTarget = *target + Vector( 0.0f, 0.0f, HalfHumanHeight );
-	TraceResult trace;
-	UTIL_TraceLine( *eye, raisedTarget, ignore_monsters, ENT( pev ), &trace );
-	if ( trace.flFraction == 1.0f && !trace.fStartSolid )
-	{
-		*visible = *target;
-		return true;
-	}
-	Vector delta = *target - *eye;
-	float yaw = UTIL_VecToYaw( delta );
-	float range = delta.Length2D();
-	for ( float angle = 10.0f; angle <= 130.0f; angle += 10.0f )
-	{
-		for ( int side = 0; side < 2; ++side )
-		{
-			float testYaw = side ? yaw + angle : yaw - angle;
-			Vector point( eye->x + range * BotCOS( testYaw ), eye->y + range * BotSIN( testYaw ), target->z );
-			Vector raisedPoint = point + Vector( 0.0f, 0.0f, HalfHumanHeight );
-			UTIL_TraceLine( *eye, raisedPoint, ignore_monsters, ENT( pev ), &trace );
-			if ( trace.fStartSolid )
-				continue;
-			Vector direction = point - *eye;
-			float length = direction.NormalizeInPlace();
-			float limit = length * trace.flFraction;
-			for ( float distance = 50.0f; distance <= limit; distance += 50.0f )
-			{
-				Vector position = *eye + direction * distance;
-				UTIL_TraceLine( position, raisedTarget, ignore_monsters, ENT( pev ), &trace );
-				if ( trace.flFraction == 1.0f && !trace.fStartSolid )
-				{
-					if ( !GetGroundHeight( &position, &position.z, NULL ) )
-						position.z = target->z;
-					*visible = position;
-					return true;
-				}
-			}
-		}
-	}
-	*visible = *target;
-	return false;
-}
-
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Move actual view angles towards desired ones.
+ * This is the only place v_angle is altered.
+ * @todo Make stiffness and turn rate constants timestep invariant.
+ */
 void CCSBot::UpdateLookAngles( void )
 {
 	float interval = g_flBotCommandInterval;
+
+	// springs are stiffer when attacking, so we can track and move between targets better
 	bool attacking = IsAttacking();
 	float damping = attacking ? 30.0f : 25.0f;
 	float stiffness = attacking ? 300.0f : 200.0f;
-	float yaw = m_desiredYaw;
-	float pitch = m_desiredPitch;
-	if ( m_ladder )
+
+	// these may be overridden by ladder logic
+	float yaw = m_lookYaw;
+	float pitch = m_lookPitch;
+
+	if ( m_pathLadder )
 	{
-		Vector direction = m_ladder->m_top - pev->origin;
+		Vector direction = m_pathLadder->m_top - pev->origin;
 		float ladderYaw = UTIL_VecToYaw( direction );
-		NavDirType facing = m_isAscendingLadder ? OppositeDirection( m_ladder->m_dir ) : m_ladder->m_dir;
-		switch ( m_ladderState )
+		NavDirType facing = m_pathLadderFaceIn ? OppositeDirection( m_pathLadder->m_dir ) : m_pathLadder->m_dir;
+		switch ( m_pathLadderState )
 		{
 		case 0:
 		case 1:
 			yaw = ladderYaw;
 			if ( (m_goalPosition - pev->origin).LengthSquared() < 10000.0f )
-				pitch = m_ladderState == 0 ? -60.0f : 60.0f;
+				pitch = m_pathLadderState == 0 ? -60.0f : 60.0f;
 			break;
 		case 2:
 			yaw = ladderYaw;
@@ -256,15 +70,15 @@ void CCSBot::UpdateLookAngles( void )
 				currentYaw -= 360.0f;
 			float error;
 			if ( currentYaw < 45.0f || currentYaw > 315.0f )
-				error = m_ladder->m_top.y - pev->origin.y;
+				error = m_pathLadder->m_top.y - pev->origin.y;
 			else if ( currentYaw < 135.0f )
-				error = -(m_ladder->m_top.x - pev->origin.x);
+				error = -(m_pathLadder->m_top.x - pev->origin.x);
 			else if ( currentYaw < 225.0f )
-				error = -(m_ladder->m_top.y - pev->origin.y);
+				error = -(m_pathLadder->m_top.y - pev->origin.y);
 			else
-				error = m_ladder->m_top.x - pev->origin.x;
+				error = m_pathLadder->m_top.x - pev->origin.x;
 			yaw = baseYaw + error;
-			pitch = m_ladderState == 4 || m_ladderState == 6 ? -60.0f : 60.0f;
+			pitch = m_pathLadderState == 4 || m_pathLadderState == 6 ? -60.0f : 60.0f;
 			break;
 		}
 		case 8:
@@ -277,273 +91,805 @@ void CCSBot::UpdateLookAngles( void )
 		}
 	}
 
-	float error = yaw - pev->v_angle.y;
-	while ( error < -180.0f )
-		error += 360.0f;
-	while ( error > 180.0f )
-		error -= 360.0f;
-	if ( error < 1.0f && error > -1.0f )
+	//
+	// Yaw
+	//
+	float angleDiff = yaw - pev->v_angle.y;
+	while ( angleDiff < -180.0f )
+		angleDiff += 360.0f;
+	while ( angleDiff > 180.0f )
+		angleDiff -= 360.0f;
+
+	// if almost at target angle, snap to it
+	const float onTargetTolerance = 1.0f;		// 3
+	if ( angleDiff < onTargetTolerance && angleDiff > -onTargetTolerance )
 	{
-		m_yawAngularVelocity = 0.0f;
+		m_lookYawVel = 0.0f;
 		pev->v_angle.y = yaw;
 	}
 	else
 	{
-		float acceleration = error * stiffness - damping * m_yawAngularVelocity;
-		acceleration = std::max( -3000.0f, std::min( 3000.0f, acceleration ) );
-		m_yawAngularVelocity += acceleration * interval;
-		pev->v_angle.y += m_yawAngularVelocity * interval;
+		// simple angular spring/damper
+		float accel = angleDiff * stiffness - damping * m_lookYawVel;
+
+		// limit rate
+		accel = std::max( -3000.0f, std::min( 3000.0f, accel ) );
+
+		m_lookYawVel += accel * interval;
+		pev->v_angle.y += m_lookYawVel * interval;
 	}
-	error = pitch - pev->v_angle.x;
-	while ( error < -180.0f )
-		error += 360.0f;
-	while ( error > 180.0f )
-		error -= 360.0f;
-	float acceleration = error * (stiffness + stiffness) - damping * m_pitchAngularVelocity;
-	acceleration = std::max( -3000.0f, std::min( 3000.0f, acceleration ) );
-	m_pitchAngularVelocity += acceleration * interval;
-	pev->v_angle.x += interval * m_pitchAngularVelocity;
+
+	//
+	// Pitch
+	// Actually, this is negative pitch.
+	//
+	angleDiff = pitch - pev->v_angle.x;
+	while ( angleDiff < -180.0f )
+		angleDiff += 360.0f;
+	while ( angleDiff > 180.0f )
+		angleDiff -= 360.0f;
+
+	// simple angular spring/damper
+	// double the stiffness since pitch is only +/- 90 and yaw is +/- 180
+	float accel = angleDiff * (stiffness + stiffness) - damping * m_lookPitchVel;
+
+	// limit rate
+	accel = std::max( -3000.0f, std::min( 3000.0f, accel ) );
+
+	m_lookPitchVel += accel * interval;
+	pev->v_angle.x += interval * m_lookPitchVel;
+
+	// limit range - avoid gimbal lock
 	if ( pev->v_angle.x < -89.0f )
 		pev->v_angle.x = -89.0f;
 	else if ( pev->v_angle.x > 89.0f )
 		pev->v_angle.x = 89.0f;
+
 	pev->v_angle.z = 0.0f;
 }
 
-void CCSBot::UpdateLookAround( bool )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if we can see the point
+ */
+bool CCSBot::IsVisible( const Vector *pos, bool testFOV ) const
 {
-	if ( m_inhibitLookAroundTimestamp > gpGlobals->time )
+	// we can't see anything if we're blind
+	if ( m_blindUntilTime > gpGlobals->time )
+		return false;
+
+	// is it in my general viewcone?
+	if ( testFOV && !const_cast<CCSBot *>(this)->FInViewCone( const_cast<Vector *>(pos) ) )
+		return false;
+
+	// check line of sight against smoke
+	m_eyePosition = pev->origin + pev->view_ofs;
+	if ( TheBots->IsLineBlockedBySmoke( &m_eyePosition, pos ) )
+		return false;
+
+	// check line of sight
+	TraceResult result;
+	UTIL_TraceLine( m_eyePosition, *pos, ignore_monsters, ignore_glass, ENT( pev ), &result );
+	return result.flFraction == 1.0f;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if we can see any part of the player
+ * Check parts in order of importance. Return the first part seen in "visPart" if it is non-NULL.
+ */
+bool CCSBot::IsVisible( CBasePlayer *player, bool testFOV, unsigned char *visParts ) const
+{
+	unsigned char testVisParts = IsVisible( &player->pev->origin, testFOV ) ? CHEST : NONE;
+
+	// check top of head
+	Vector partPos = player->pev->origin;
+	partPos.z += 25.0f;
+	if ( IsVisible( &partPos, testFOV ) )
+		testVisParts |= HEAD;
+
+	// check feet
+	partPos.z = player->pev->origin.z + ((player->pev->flags & FL_DUCKING) ? -14.0f : -34.0f);
+	if ( IsVisible( &partPos, testFOV ) )
+		testVisParts |= FEET;
+
+	// check "edges"
+	Vector2D direction = (player->pev->origin - pev->origin).Make2D();
+	direction.NormalizeInPlace();
+	Vector2D side( -direction.y * 13.0f, direction.x * 13.0f );
+	partPos = player->pev->origin + Vector( side.x, side.y, 0.0f );
+	if ( IsVisible( &partPos, testFOV ) )
+		testVisParts |= LEFT_SIDE;
+
+	partPos.x = player->pev->origin.x - side.x;
+	partPos.y = player->pev->origin.y - side.y;
+	if ( IsVisible( &partPos, testFOV ) )
+		testVisParts |= RIGHT_SIDE;
+
+	if ( visParts )
+		*visParts = testVisParts;
+
+	return testVisParts != NONE;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Update desired view angles to point towards m_lookAtSpot
+ */
+void CCSBot::UpdateLookAt( void )
+{
+	Vector to = m_lookAtSpot - (pev->origin + pev->view_ofs);
+	Vector idealAngle = UTIL_VecToAngles( to );
+	m_lookYaw = idealAngle.y;
+	m_lookPitch = 360.0f - idealAngle.x;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Look at the given point in space for the given duration (-1 means forever)
+ */
+void CCSBot::SetLookAt( const char *desc, const Vector *pos, PriorityType pri, float duration, bool clearIfClose, float angleTolerance )
+{
+	if ( pos == NULL )
 		return;
-	if ( !m_enemyVisible && CanHearNearbyEnemyGunfire( 1000.0f ) )
+
+	// if currently looking at a point in space with higher priority, ignore this request
+	if ( m_lookAtSpotState != 0 && m_lookAtSpotPriority > pri )
+		return;
+
+	// if already looking at this spot, just extend the time
+	if ( m_lookAtSpotState != 0 &&
+		abs( static_cast<int>(pos->x - m_lookAtSpot.x) ) < 10 &&
+		abs( static_cast<int>(pos->y - m_lookAtSpot.y) ) < 10 &&
+		abs( static_cast<int>(pos->z - m_lookAtSpot.z) ) < 10 )
 	{
-		Vector position = m_noisePosition + Vector( 0.0f, 0.0f, HalfHumanHeight );
-		SetLookAt( "Check dangerous noise", &position, PRIORITY_HIGH, 0.25f, false, 5.0f );
-		float duration = RANDOM_FLOAT( 2.0f, 4.0f );
-		m_inhibitLookAroundTimestamp = duration + gpGlobals->time;
-		return;
+		m_lookAtSpotDuration = duration;
+
+		if ( m_lookAtSpotPriority < pri )
+			m_lookAtSpotPriority = pri;
 	}
-	if ( !(m_lookAtState != 0 && m_lookAtPriority > PRIORITY_LOW) && gpGlobals->time - m_lastSawEnemyTime < 0.25f )
-	{
-		m_lookAtState = 0;
-		m_lookAtDescription = NULL;
-		Vector position = m_lastEnemyPosition;
-		if ( GetSimpleGroundHeight( &m_lastEnemyPosition, &position.z, NULL ) )
-		{
-			position.z += HalfHumanHeight;
-			SetLookAt( "Last Enemy Position", &position, PRIORITY_MEDIUM, RANDOM_FLOAT( 2.0f, 3.0f ), true, 5.0f );
-			return;
-		}
-	}
-	if ( UpdateLookAtNoise() )
-		return;
-	if ( pev->velocity.LengthSquared() < 100.0f )
-	{
-		if ( IsUsingSniperRifle() && GetProfile()->GetSkill() > 0.4f )
-		{
-			if ( m_yawAngularVelocity >= 1.0f || m_yawAngularVelocity <= -1.0f ||
-				m_pitchAngularVelocity >= 1.0f || m_pitchAngularVelocity <= -1.0f )
-			{
-				if ( m_iFOV <= 60 )
-					SecondaryAttack();
-			}
-			else
-				AdjustZoom( ComputeWeaponSightRange() );
-		}
-		if ( m_lastKnownArea && m_lastLookAroundTimestamp <= gpGlobals->time )
-		{
-			float time = gpGlobals->time;
-			m_lastLookAroundTimestamp = time + (IsUsingSniperRifle() ? RANDOM_FLOAT( 5.0f, 10.0f ) : RANDOM_FLOAT( 1.0f, 2.0f ));
-			if ( m_approachPointCount )
-			{
-				Vector position = m_approachPoint[RANDOM_LONG( 0, m_approachPointCount - 1 )];
-				position.z += HalfHumanHeight;
-				SetLookAt( "Approach Point (Hiding)", &position, PRIORITY_LOW, -1.0f, false, 5.0f );
-			}
-			else
-			{
-				m_lookAtState = 0;
-				m_lookAtDescription = NULL;
-			}
-		}
-		return;
-	}
-	if ( m_spotEncounter == NULL || IsSafe() || (m_lookAtState != 0 && m_lookAtPriority >= PRIORITY_LOW) ||
-		m_spotEncounterTimestamp > gpGlobals->time )
-		return;
-	float time = gpGlobals->time;
-	float scale = 1.0f - GetProfile()->GetSkill();
-	scale *= scale;
-	scale *= scale;
-	m_spotEncounterTimestamp = RANDOM_FLOAT( 10.0f, 30.0f ) * scale + time;
-	Vector delta = m_spotEncounter->path.to - m_spotEncounter->path.from;
-	float length = delta.Length();
-	float t;
-	if ( abs( static_cast<int>(delta.x) ) > abs( static_cast<int>(delta.y) ) )
-		t = (pev->origin.x - m_spotEncounter->path.from.x) / delta.x;
 	else
-		t = (pev->origin.y - m_spotEncounter->path.from.y) / delta.y;
-	t = std::max( 0.0f, std::min( 1.0f, t + 50.0f / length ) );
-	HidingSpot *candidate[8];
-	int count = 0;
-	int index = 0;
-	for ( SpotOrderList::const_iterator it = m_spotEncounter->spotList.begin(); it != m_spotEncounter->spotList.end(); ++it )
 	{
-		float now = gpGlobals->time;
-		if ( now - GetHidingSpotCheckTimestamp( it->spot ) > 10.0f )
-		{
-			if ( it->t > t )
-				break;
-			candidate[index] = it->spot;
-			if ( ++index > 7 )
-				index = 0;
-			if ( count <= 7 )
-				++count;
-		}
+		// look at new spot
+		m_lookAtSpot = *pos;
+		m_lookAtSpotDuration = duration;
+		m_lookAtSpotState = 1;
+		m_lookAtSpotPriority = pri;
 	}
-	if ( count )
+
+	m_lookAtSpotClearIfClose = clearIfClose;
+	m_lookAtSpotAngleTolerance = angleTolerance;
+	m_lookAtDesc = desc;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Block all "look at" and "look around" behavior for given duration - just look ahead
+ */
+void CCSBot::InhibitLookAround( float duration )
+{
+	m_inhibitLookAroundTimestamp = gpGlobals->time + duration;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Update enounter spot timestamps, etc
+ */
+void CCSBot::UpdatePeripheralVision( void )
+{
+	const float peripheralUpdateInterval = 0.29f;		// if we update at 10Hz, this ensures we test once every three
+	if ( gpGlobals->time - m_peripheralTimestamp < peripheralUpdateInterval )
+		return;
+
+	m_peripheralTimestamp = gpGlobals->time;
+
+	if ( m_spotEncounter )
 	{
-		HidingSpot *spot = candidate[RANDOM_LONG( 0, count - 1 )];
-		Vector position = *spot->GetPosition() + Vector( 0.0f, 0.0f, HalfHumanHeight );
-		SetLookAt( "Encounter Spot", &position, PRIORITY_LOW, 0.0f, true, 10.0f );
-		SetHidingSpotCheckTimestamp( spot );
+		// check LOS to all spots in case we see them with our "peripheral vision"
+		for ( SpotOrderList::const_iterator it = m_spotEncounter->spotList.begin(); it != m_spotEncounter->spotList.end(); ++it )
+		{
+			Vector pos = *it->spot->GetPosition();
+			pos.z += 36.0f;
+
+			if ( !IsVisible( &pos, CHECK_FOV ) )
+				continue;
+
+			// can see hiding spot, remember when we saw it last
+			SetHidingSpotCheckTimestamp( it->spot );
+		}
 	}
 }
 
-CBasePlayer *CCSBot::FindMostDangerousThreat( void )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Update the "looking around" behavior.
+ */
+void CCSBot::UpdateLookAround( bool )
 {
-	struct Threat
+	// check if looking around has been inhibited
+	if ( m_inhibitLookAroundTimestamp > gpGlobals->time )
+		return;
+
+	if ( !m_isEnemyVisible && CanHearNearbyEnemyGunfire( 1000.0f ) )
 	{
-		CBasePlayer *player;
-		float rangeSquared;
-	};
-	Threat threat[16];
-	int threatCount = 0;
-	float closestFriendRange = 100000000000.0f;
-	float closestHumanRange = 100000000000.0f;
-	m_visibleBomber = NULL;
-	m_closestFriend = NULL;
-	m_closestHumanFriend = NULL;
-	for ( int i = 1; i <= gpGlobals->maxClients; ++i )
+		Vector spot = m_noisePosition + Vector( 0.0f, 0.0f, HalfHumanHeight );
+		SetLookAt( "Check dangerous noise", &spot, PRIORITY_HIGH, 0.25f, false, 5.0f );
+		InhibitLookAround( RANDOM_FLOAT( 2.0f, 4.0f ) );
+		return;
+	}
+
+	if ( !(m_lookAtSpotState != 0 && m_lookAtSpotPriority > PRIORITY_LOW) && gpGlobals->time - m_lastSawEnemyTimestamp < 0.25f )
 	{
-		CBasePlayer *player = static_cast<CBasePlayer *>(UTIL_PlayerByIndex( i ));
-		if ( player == NULL || FNullEnt( player->pev ) || STRING( player->pev->netname )[0] == '\0' ||
-			!player->IsPlayer() || player->entindex() == entindex() || !player->IsAlive() )
-			continue;
-		if ( player->m_iTeam == m_iTeam )
+		m_lookAtSpotState = 0;
+		m_lookAtDesc = NULL;
+
+		Vector spot = m_lastEnemyPosition;
+
+		// find enemy position on the ground
+		if ( GetSimpleGroundHeight( &m_lastEnemyPosition, &spot.z, NULL ) )
 		{
-			m_eyePosition = pev->origin + pev->view_ofs;
-			TraceResult trace;
-			UTIL_TraceLine( m_eyePosition, player->pev->origin, ignore_monsters, ignore_glass, ENT( pev ), &trace );
-			if ( trace.flFraction == 1.0f )
+			spot.z += HalfHumanHeight;
+			SetLookAt( "Last Enemy Position", &spot, PRIORITY_MEDIUM, RANDOM_FLOAT( 2.0f, 3.0f ), true, 5.0f );
+			return;
+		}
+	}
+
+	//
+	// Look at nearby enemy noises
+	//
+	if ( UpdateLookAtNoise() )
+		return;
+
+	//
+	// If we are hiding (or otherwise standing still), watch all approach points leading into this region
+	//
+	if ( pev->velocity.LengthSquared() < 100.0f )
+	{
+		// if we're sniping, zoom in to watch our approach points
+		if ( IsUsingSniperRifle() )
+		{
+			// low skill bots don't pre-zoom
+			if ( GetProfile()->GetSkill() > 0.4f )
 			{
-				PlayerVisibility &visibility = m_playerVisibility[player->entindex() - 1];
-				visibility.timestamp = gpGlobals->time;
-				visibility.isEnemy = false;
-				float rangeSquared = (pev->origin - player->pev->origin).LengthSquared();
-				if ( closestFriendRange > rangeSquared )
+				if ( m_lookYawVel >= 1.0f || m_lookYawVel <= -1.0f ||
+					m_lookPitchVel >= 1.0f || m_lookPitchVel <= -1.0f )
 				{
-					m_closestFriend = player;
-					closestFriendRange = rangeSquared;
+					// zoom out
+					if ( m_iFOV <= 60 )
+						SecondaryAttack();
 				}
-				if ( !player->IsBot() && closestHumanRange > rangeSquared )
+				else
 				{
-					m_closestHumanFriend = player;
-					closestHumanRange = rangeSquared;
+					float range = ComputeWeaponSightRange();
+					AdjustZoom( range );
 				}
 			}
+		}
+
+		if ( m_lastKnownArea == NULL )
+			return;
+
+		if ( gpGlobals->time < m_lookAroundStateTimestamp )
+			return;
+
+		// if we're sniping, switch look-at spots less often
+		if ( IsUsingSniperRifle() )
+			m_lookAroundStateTimestamp = gpGlobals->time + RANDOM_FLOAT( 5.0f, 10.0f );
+		else
+			m_lookAroundStateTimestamp = gpGlobals->time + RANDOM_FLOAT( 1.0f, 2.0f );	// 0.5, 1.0
+
+		if ( m_approachPointCount )
+		{
+			Vector spot = m_approachPoint[ RANDOM_LONG( 0, m_approachPointCount - 1 ) ];
+
+			// don't look at the floor, look roughly at chest level
+			/// @todo If this approach point is very near, this will cause us to aim up in the air if were crouching
+			spot.z += HalfHumanHeight;
+
+			SetLookAt( "Approach Point (Hiding)", &spot, PRIORITY_LOW, -1.0f, false, 5.0f );
+		}
+		else
+		{
+			m_lookAtSpotState = 0;
+			m_lookAtDesc = NULL;
+		}
+
+		return;
+	}
+
+	//
+	// Glance at "encouter spots" as we move past them
+	//
+	if ( m_spotEncounter )
+	{
+		//
+		// Check encounter spots
+		//
+		if ( !IsSafe() && !(m_lookAtSpotState != 0 && m_lookAtSpotPriority >= PRIORITY_LOW) )
+		{
+			// allow a short time to look where we're going
+			if ( gpGlobals->time < m_spotCheckTimestamp )
+				return;
+
+			/// @todo Use skill parameter instead of accuracy
+
+			// lower skills have exponentially longer delays
+			float asleep = (1.0f - GetProfile()->GetSkill());
+			asleep *= asleep;
+			asleep *= asleep;
+
+			m_spotCheckTimestamp = gpGlobals->time + asleep * RANDOM_FLOAT( 10.0f, 30.0f );
+
+			// figure out how far along the path segment we are
+			Vector delta = m_spotEncounter->path.to - m_spotEncounter->path.from;
+			float length = delta.Length();
+			float t;
+
+			if ( abs( static_cast<int>(delta.x) ) > abs( static_cast<int>(delta.y) ) )
+				t = (pev->origin.x - m_spotEncounter->path.from.x) / delta.x;
+			else
+				t = (pev->origin.y - m_spotEncounter->path.from.y) / delta.y;
+
+			// advance parameter a bit so we "lead" our checks
+			const float leadCheckRange = 50.0f;
+			t = std::max( 0.0f, std::min( 1.0f, t + leadCheckRange / length ) );
+
+			// collect the unchecked spots so far
+			HidingSpot *dangerSpot[8];
+			int dangerSpotCount = 0;
+			int dangerIndex = 0;
+
+			const float checkTime = 10.0f;
+			for ( SpotOrderList::const_iterator it = m_spotEncounter->spotList.begin(); it != m_spotEncounter->spotList.end(); ++it )
+			{
+				// if we have seen this spot recently, we don't need to look at it
+				if ( gpGlobals->time - GetHidingSpotCheckTimestamp( it->spot ) <= checkTime )
+					continue;
+
+				if ( it->t > t )
+					break;
+
+				dangerSpot[ dangerIndex++ ] = it->spot;
+				if ( dangerIndex >= 8 )
+					dangerIndex = 0;
+				if ( dangerSpotCount < 8 )
+					++dangerSpotCount;
+			}
+
+			if ( dangerSpotCount )
+			{
+				// pick one of the spots at random
+				int which = RANDOM_LONG( 0, dangerSpotCount - 1 );
+
+				// glance at the spot for minimum time
+				Vector spot = *dangerSpot[which]->GetPosition() + Vector( 0.0f, 0.0f, HalfHumanHeight );
+				SetLookAt( "Encounter Spot", &spot, PRIORITY_LOW, 0.0f, true, 10.0f );
+
+				// immediately mark it as "checked", so we don't check it again
+				// if we get distracted before we check it - that's the way it goes
+				SetHidingSpotCheckTimestamp( dangerSpot[which] );
+			}
+		}
+	}
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * "Bend" our line of sight around corners until we can "see" the point.
+ */
+bool CCSBot::BendLineOfSight( const Vector *eye, const Vector *target, Vector *bend ) const
+{
+	// if we can directly see the point, use it
+	Vector raisedTarget = *target + Vector( 0.0f, 0.0f, HalfHumanHeight );
+	TraceResult result;
+	UTIL_TraceLine( *eye, raisedTarget, ignore_monsters, ENT( pev ), &result );
+	if ( result.flFraction == 1.0f && !result.fStartSolid )
+	{
+		// can directly see point, no bending needed
+		*bend = *target;
+		return true;
+	}
+
+	// "bend" our line of sight until we can see the approach point
+	Vector to = *target - *eye;
+	float startAngle = UTIL_VecToYaw( to );
+	float length = to.Length2D();
+
+	for ( float angle = 10.0f; angle <= 130.0f; angle += 10.0f )
+	{
+		// check both sides at this angle offset
+		for ( int side = 0; side < 2; ++side )
+		{
+			float actualAngle = side ? startAngle + angle : startAngle - angle;
+
+			// compute rotated point ray endpoint
+			Vector rotPoint( eye->x + length * BotCOS( actualAngle ), eye->y + length * BotSIN( actualAngle ), target->z );
+
+			// check LOS to find length to test along ray
+			Vector raisedPoint = rotPoint + Vector( 0.0f, 0.0f, HalfHumanHeight );
+			UTIL_TraceLine( *eye, raisedPoint, ignore_monsters, ENT( pev ), &result );
+
+			// if this ray started in an obstacle, skip it
+			if ( result.fStartSolid )
+				continue;
+
+			Vector ray = rotPoint - *eye;
+			float rayLength = ray.NormalizeInPlace();
+			float visibleLength = rayLength * result.flFraction;
+
+			// step along ray, checking if point is visible from ray point
+			for ( float bendLength = 50.0f; bendLength <= visibleLength; bendLength += 50.0f )
+			{
+				// compute point along ray
+				Vector bendPoint = *eye + ray * bendLength;
+
+				// check if we can see approach point from this bend point
+				UTIL_TraceLine( bendPoint, raisedTarget, ignore_monsters, ENT( pev ), &result );
+
+				if ( result.flFraction == 1.0f && !result.fStartSolid )
+				{
+					// target is visible from this bend point on the ray - use this point on the ray as our point
+					if ( !GetGroundHeight( &bendPoint, &bendPoint.z, NULL ) )
+						bendPoint.z = target->z;
+
+					*bend = bendPoint;
+					return true;
+				}
+			}
+		}
+	}
+
+	// bending rays didn't help - still can't see the point
+	*bend = *target;
+	return false;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return most dangerous threat in my field of view (feeds into reaction time queue).
+ * @todo Account for lighting levels, cover, and distance to see if we notice enemy
+ */
+CBasePlayer *CCSBot::FindMostDangerousThreat( void )
+{
+	enum { MAX_THREATS = 16 };		// maximum number of simulataneously attendable threats
+	struct CloseInfo
+	{
+		CBasePlayer *enemy;
+		float range;
+	}
+	threat[ MAX_THREATS ];
+	int threatCount = 0;
+
+	float closeFriendRange = 100000000000.0f;
+	float closeHumanFriendRange = 100000000000.0f;
+
+	m_bomber = NULL;
+	m_closestVisibleFriend = NULL;
+	m_closestVisibleHumanFriend = NULL;
+
+	int i;
+	for ( i = 1; i <= gpGlobals->maxClients; ++i )
+	{
+		CBasePlayer *player = static_cast<CBasePlayer *>(UTIL_PlayerByIndex( i ));
+
+		if ( player == NULL )
+			continue;
+
+		if ( FNullEnt( player->pev ) )
+			continue;
+
+		if ( STRING( player->pev->netname )[0] == '\0' )
+			continue;
+
+		// is it a player?
+		if ( !player->IsPlayer() )
+			continue;
+
+		// ignore self
+		if ( player->entindex() == entindex() )
+			continue;
+
+		// is it alive?
+		if ( !player->IsAlive() )
+			continue;
+
+		// is it an enemy?
+		if ( player->m_iTeam == m_iTeam )
+		{
+			// keep track of nearby friends - use less exact visibility check
+			m_eyePosition = pev->origin + pev->view_ofs;
+			TraceResult result;
+			UTIL_TraceLine( m_eyePosition, player->pev->origin, ignore_monsters, ignore_glass, ENT( pev ), &result );
+			if ( result.flFraction == 1.0f )
+			{
+				// update watch timestamp
+				WatchInfo &visibility = m_watchInfo[player->entindex() - 1];
+				visibility.timestamp = gpGlobals->time;
+				visibility.isEnemy = false;
+
+				// keep track of our closest friend
+				float rangeSq = (pev->origin - player->pev->origin).LengthSquared();
+				if ( closeFriendRange > rangeSq )
+				{
+					m_closestVisibleFriend = player;
+					closeFriendRange = rangeSq;
+				}
+
+				// keep track of our closest human friend
+				if ( !player->IsBot() && closeHumanFriendRange > rangeSq )
+				{
+					m_closestVisibleHumanFriend = player;
+					closeHumanFriendRange = rangeSq;
+				}
+			}
+
 			continue;
 		}
+
+		// check if this enemy is fully or partially visible
 		if ( !IsVisible( player, CHECK_FOV, NULL ) )
 			continue;
-		PlayerVisibility &visibility = m_playerVisibility[player->entindex() - 1];
+
+		// update watch timestamp
+		WatchInfo &visibility = m_watchInfo[player->entindex() - 1];
 		visibility.timestamp = gpGlobals->time;
 		visibility.isEnemy = true;
+
+		// note if we see the bomber
 		if ( player->IsBombGuy() )
-			m_visibleBomber = player;
-		float rangeSquared = (pev->origin - player->pev->origin).LengthSquared();
-		int index = 0;
-		while ( index < threatCount && threat[index].rangeSquared <= rangeSquared )
-			++index;
-		for ( int j = threatCount; j > index; --j )
-			threat[j] = threat[j - 1];
-		threat[index].player = player;
-		threat[index].rangeSquared = rangeSquared;
-		if ( threatCount <= 15 )
+			m_bomber = player;
+
+		// keep track of all visible threats
+		float distSq = (pev->origin - player->pev->origin).LengthSquared();
+
+		// maintain set of visible threats, sorted by increasing distance
+
+		// find insertion point
+		int j = 0;
+		while ( j < threatCount && threat[j].range <= distSq )
+			++j;
+
+		// shift lower half down a notch
+		for ( int k = threatCount; k > j; --k )
+			threat[k] = threat[k - 1];
+
+		// insert threat into sorted list
+		threat[j].enemy = player;
+		threat[j].range = distSq;
+
+		if ( threatCount < MAX_THREATS )
 			++threatCount;
 	}
 
-	int oldEnemyCount = m_nearbyEnemyCount;
-	int oldFriendCount = m_nearbyFriendCount;
+	// track the maximum enemy and friend counts we've seen recently
+	int prevEnemies = m_nearbyEnemyCount;
+	int prevFriends = m_nearbyFriendCount;
 	m_nearbyEnemyCount = 0;
 	m_nearbyFriendCount = 0;
-	for ( int i = 0; i < 32; ++i )
+	for ( i = 0; i < 32; ++i )
 	{
-		const PlayerVisibility &visibility = m_playerVisibility[i];
-		if ( visibility.timestamp > 0.0f && gpGlobals->time - visibility.timestamp < 3.0f )
+		if ( m_watchInfo[i].timestamp <= 0.0f )
+			continue;
+
+		const float recentTime = 3.0f;
+		if ( gpGlobals->time - m_watchInfo[i].timestamp < recentTime )
 		{
-			if ( visibility.isEnemy )
+			if ( m_watchInfo[i].isEnemy )
 				++m_nearbyEnemyCount;
 			else
 				++m_nearbyFriendCount;
 		}
 	}
-	if ( oldEnemyCount == 0 && m_nearbyEnemyCount != 0 )
-		m_firstNearbyEnemyTime = gpGlobals->time;
-	if ( oldEnemyCount != m_nearbyEnemyCount || oldFriendCount != m_nearbyFriendCount )
+
+	// note when we saw this batch of enemies
+	if ( prevEnemies == 0 && m_nearbyEnemyCount != 0 )
+		m_firstSawEnemyTimestamp = gpGlobals->time;
+
+	if ( prevEnemies != m_nearbyEnemyCount || prevFriends != m_nearbyFriendCount )
 		PrintIfWatched( "Nearby friends = %d, enemies = %d\n", m_nearbyFriendCount, m_nearbyEnemyCount );
+
 	if ( threatCount == 0 )
 	{
 		m_enemyPlace = UNDEFINED_PLACE;
 		return NULL;
 	}
 
+	//
+	// Track the place where we saw most of our enemies
+	//
 	struct PlaceRank
 	{
 		Place place;
 		int count;
 	};
 	static PlaceRank placeRank[64];
-	int placeCount = 0;
-	int bestCount = 0;
-	Place bestPlace = UNDEFINED_PLACE;
-	for ( int i = 0; i < threatCount; ++i )
+	int locCount = 0;
+
+	PlaceRank common;
+	common.place = 0;
+	common.count = 0;
+
+	for ( i = 0; i < threatCount; ++i )
 	{
-		CBasePlayer *player = threat[i].player;
+		// find the area the player/bot is standing on
+		CBasePlayer *player = threat[i].enemy;
 		CNavArea *area = player->IsBot() ? static_cast<CCSBot *>(player)->GetLastKnownArea() :
 			TheNavAreaGrid.GetNearestNavArea( &player->pev->origin );
-		if ( area == NULL || area->GetPlace() == UNDEFINED_PLACE )
+		if ( area == NULL )
 			continue;
-		Place place = area->GetPlace();
-		int index = 0;
-		while ( index < placeCount && placeRank[index].place != place )
-			++index;
-		if ( index < placeCount )
+
+		Place threatLoc = area->GetPlace();
+		if ( !threatLoc )
+			continue;
+
+		// if place is already in set, increment count
+		int j = 0;
+		while ( j < locCount && placeRank[j].place != threatLoc )
+			++j;
+
+		if ( j == locCount )
 		{
-			int count = ++placeRank[index].count;
-			if ( bestCount < count )
+			// new place
+			if ( locCount < 64 )
 			{
-				bestCount = count;
-				bestPlace = placeRank[index].place;
+				placeRank[ locCount ].place = threatLoc;
+				placeRank[ locCount ].count = 1;
+
+				if ( common.count == 0 )
+					common = placeRank[locCount];
+
+				++locCount;
 			}
 		}
-		else if ( placeCount <= 63 )
+		else
 		{
-			placeRank[placeCount].place = place;
-			placeRank[placeCount].count = 1;
-			if ( bestCount == 0 )
-			{
-				bestPlace = place;
-				bestCount = 1;
-			}
-			++placeCount;
+			// others are in that place, increment
+			++placeRank[j].count;
+
+			// keep track of the most common place
+			if ( placeRank[j].count > common.count )
+				common = placeRank[j];
 		}
 	}
-	m_enemyPlace = bestPlace;
-	for ( int i = 0; i < threatCount; ++i )
+
+	// remember most common place
+	m_enemyPlace = common.place;
+
+	for ( i = 0; i < threatCount; ++i )
 	{
-		CBasePlayer *player = threat[i].player;
+		CBasePlayer *player = threat[i].enemy;
 		if ( !player->HasShield() || !player->m_bShieldDrawn )
 			return player;
 	}
-	return threat[0].player;
+
+	// return closest threat
+	return threat[0].enemy;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Update our reaction time queue
+ */
+void CCSBot::UpdateReactionQueue( void )
+{
+	// zombies dont see any threats
+	if ( cv_bot_zombie.value > 0.0f )
+		return;
+
+	// find biggest threat at this instant
+	CBasePlayer *threat = FindMostDangerousThreat();
+
+	int now = m_enemyQueueIndex;
+
+	// store a snapshot of its state at the end of the reaction time queue
+	if ( threat )
+	{
+		m_enemyQueue[ now ].player = threat;
+		CBasePlayerWeapon *weapon = static_cast<CBasePlayerWeapon *>(threat->m_pActiveItem);
+		m_enemyQueue[ now ].isReloading = weapon && weapon->m_fInReload != 0;
+		m_enemyQueue[ now ].isProtectedByShield = threat->HasShield() && threat->m_bShieldDrawn;
+	}
+	else
+	{
+		m_enemyQueue[ now ].player = NULL;
+		m_enemyQueue[ now ].isReloading = false;
+		m_enemyQueue[ now ].isProtectedByShield = false;
+	}
+
+	// queue is round-robin
+	++m_enemyQueueIndex;
+	if ( m_enemyQueueIndex >= 20 )
+		m_enemyQueueIndex = 0;
+
+	if ( m_enemyQueueCount < 20 )
+		++m_enemyQueueCount;
+
+	// clamp reaction time to enemy queue size
+	float reactionTime = GetProfile()->GetReactionTime();
+	float maxReactionTime = (20.0f * g_flBotFullThinkInterval) - 0.01f;
+	if ( reactionTime > maxReactionTime )
+		reactionTime = maxReactionTime;
+
+	// "rewind" time back to our reaction time
+	int reactionTimeSteps = static_cast<int>((reactionTime / g_flBotFullThinkInterval) + 0.5f);
+
+	int i = now - reactionTimeSteps;
+	if ( i < 0 )
+		i += 20;
+
+	m_enemyQueueAttendIndex = static_cast<unsigned char>(i);
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return the most dangerous threat we are "conscious" of
+ */
+CBasePlayer *CCSBot::GetRecognizedEnemy( void )
+{
+	if ( m_enemyQueueAttendIndex >= m_enemyQueueCount )
+		return NULL;
+
+	return static_cast<CBasePlayer *>(static_cast<CBaseEntity *>(m_enemyQueue[ m_enemyQueueAttendIndex ].player));
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if the enemy we are "conscious" of is reloading
+ */
+bool CCSBot::IsRecognizedEnemyReloading( void )
+{
+	if ( m_enemyQueueAttendIndex >= m_enemyQueueCount )
+		return false;
+
+	return m_enemyQueue[ m_enemyQueueAttendIndex ].isReloading;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return true if the enemy we are "conscious" of is hiding behind a shield
+ */
+bool CCSBot::IsRecognizedEnemyProtectedByShield( void )
+{
+	if ( m_enemyQueueAttendIndex >= m_enemyQueueCount )
+		return false;
+
+	return m_enemyQueue[ m_enemyQueueAttendIndex ].isProtectedByShield;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return distance to closest enemy we are "conscious" of
+ */
+float CCSBot::GetRangeToNearestRecognizedEnemy( void )
+{
+	const CBasePlayer *enemy = GetRecognizedEnemy();
+
+	if ( enemy )
+		return (pev->origin - enemy->pev->origin).Length();
+
+	return 100000000.0f;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Blind the bot for the given duration
+ */
+void CCSBot::Blind( float duration, float holdTime, float fadeTime, int alpha )
+{
+	CBasePlayer::Blind( duration, holdTime, fadeTime, alpha );
+
+	PrintIfWatched( "I'm blind!\n" );
+
+	if ( RANDOM_FLOAT( 0.0f, 100.0f ) < 33.3f )
+	{
+		GetChatter()->Say( "Blinded", 1.0f );
+	}
+
+	// decide which way to move while blind
+	m_blindMoveDir = RANDOM_LONG( 1, NUM_RELATIVE_DIRECTIONS - 1 );
+
+	m_blindFire = RANDOM_FLOAT( 0.0f, 100.0f ) < 10.0f;
+
+	// no longer safe
+	AdjustSafeTime();
 }

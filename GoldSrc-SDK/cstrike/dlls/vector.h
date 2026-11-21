@@ -34,22 +34,22 @@ public:
 	
 	inline float Length(void)						const	{ return sqrt(x*x + y*y );		}
 	inline float LengthSquared(void) const { return x*x + y*y; }
-	inline bool IsLengthLessThan(float flLength) const { return LengthSquared() < flLength * flLength; }
-	inline bool IsLengthGreaterThan(float flLength) const { return LengthSquared() > flLength * flLength; }
+	inline bool IsLengthLessThan(float length) const { return LengthSquared() < length * length; }
+	inline bool IsLengthGreaterThan(float length) const { return LengthSquared() > length * length; }
 	inline float NormalizeInPlace(void)
 	{
-		float flLength = Length();
-		if (flLength <= 0)
+		float flLen = Length();
+		if (flLen > 0)
+		{
+			x /= flLen;
+			y /= flLen;
+		}
+		else
 		{
 			x = 1;
 			y = 0;
 		}
-		else
-		{
-			x /= flLength;
-			y /= flLength;
-		}
-		return flLength;
+		return flLen;
 	}
 
 	inline Vector2D Normalize ( void ) const
@@ -104,16 +104,16 @@ public:
 	inline void CopyToArray(float* rgfl) const		{ rgfl[0] = x, rgfl[1] = y, rgfl[2] = z; }
 	inline float Length(void) const					{ return sqrt(x*x + y*y + z*z); }
 	inline float LengthSquared(void) const { return x*x + y*y + z*z; }
-	inline bool IsLengthLessThan(float flLength) const { return LengthSquared() < flLength * flLength; }
-	inline bool IsLengthGreaterThan(float flLength) const { return LengthSquared() > flLength * flLength; }
+	inline bool IsLengthLessThan(float length) const { return LengthSquared() < length * length; }
+	inline bool IsLengthGreaterThan(float length) const { return LengthSquared() > length * length; }
 	inline float NormalizeInPlace(void)
 	{
-		float flLength = Length();
-		if (flLength > 0)
+		float flLen = Length();
+		if (flLen > 0)
 		{
-			x /= flLength;
-			y /= flLength;
-			z /= flLength;
+			x /= flLen;
+			y /= flLen;
+			z /= flLen;
 		}
 		else
 		{
@@ -121,7 +121,13 @@ public:
 			y = 0;
 			z = 1;
 		}
-		return flLength;
+		return flLen;
+	}
+	inline bool IsZero(float tolerance = 0.01f) const
+	{
+		return (x > -tolerance && x < tolerance &&
+			y > -tolerance && y < tolerance &&
+			z > -tolerance && z < tolerance);
 	}
 	operator float *()								{ return &x; } // Vectors will now automatically convert to float * when needed
 	operator const float *() const					{ return &x; } // Vectors will now automatically convert to float * when needed

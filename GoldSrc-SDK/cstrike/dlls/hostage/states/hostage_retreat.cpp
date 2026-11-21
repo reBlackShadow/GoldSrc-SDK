@@ -1,4 +1,4 @@
-#include "hostage/hostage_improv.h"
+#include "hostage/hostage.h"
 
 void HostageRetreatState::OnEnter( CHostageImprov *improv )
 {
@@ -6,7 +6,6 @@ void HostageRetreatState::OnEnter( CHostageImprov *improv )
 	improv->MoveTo( improv->GetEntity()->GetHomePosition() );
 }
 
-void HostageRetreatState::OnExit( CHostageImprov * ) {}
 
 void HostageRetreatState::OnUpdate( CHostageImprov *improv )
 {
@@ -16,19 +15,41 @@ void HostageRetreatState::OnUpdate( CHostageImprov *improv )
 		improv->Idle();
 		return;
 	}
-	CBasePlayer *player = improv->GetClosestVisiblePlayer( 0 );
+
+	CBasePlayer *player = improv->GetClosestVisiblePlayer( UNASSIGNED );
 	if ( player )
 	{
-		Vector delta = player->pev->origin - improv->GetCentroid();
-		if ( player->m_iTeam == CT && (DotProduct( delta, delta ) <= 160000 || !improv->IsScared()) )
+		const float farRange = 400.0f;
+		if ( ( player->pev->origin - improv->GetCentroid() ).IsLengthGreaterThan( farRange ) )
 		{
-			improv->Stop();
-			improv->Idle();
-			return;
+			if ( player->m_iTeam == CT )
+			{
+				if ( !improv->IsScared() )
+				{
+					improv->Stop();
+					improv->Idle();
+					return;
+				}
+			}
+		}
+		else
+		{
+			if ( player->m_iTeam == CT )
+			{
+				improv->Stop();
+				improv->Idle();
+				return;
+			}
 		}
 	}
+
 	if ( improv->IsScared() && improv->GetScareIntensity() == CHostageImprov::TERRIFIED )
 		improv->Run();
 	else
 		improv->Walk();
+}
+
+
+void HostageRetreatState::OnExit( CHostageImprov *improv )
+{
 }

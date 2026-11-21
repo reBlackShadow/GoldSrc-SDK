@@ -13,16 +13,17 @@ class CHostageImprov;
 class HostageState : public SimpleState<CHostageImprov *>, public IImprovEvent
 {
 public:
-	virtual void UpdateStationaryAnimation( CHostageImprov * ) {}
+	virtual void UpdateStationaryAnimation( CHostageImprov *improv ) {}
 };
 
 class HostageStateMachine : public SimpleStateMachine<CHostageImprov *, HostageState>, public IImprovEvent
 {
 	friend class CHostageImprov;
 public:
-	void OnMoveToSuccess( const Vector &goal ) override;
-	void OnMoveToFailure( const Vector &goal, MoveToFailureType reason ) override;
-	void OnInjury( float amount ) override;
+	void OnMoveToSuccess( const Vector &goal ) override { if ( m_state ) m_state->OnMoveToSuccess( goal ); }
+	void OnMoveToFailure( const Vector &goal, MoveToFailureType reason ) override { if ( m_state ) m_state->OnMoveToFailure( goal, reason ); }
+	void OnInjury( float amount ) override { if ( m_state ) m_state->OnInjury( amount ); }
+	void UpdateStationaryAnimation( CHostageImprov *improv ) { if ( m_state ) m_state->UpdateStationaryAnimation( improv ); }
 };
 
 class HostageIdleState : public HostageState
@@ -33,9 +34,9 @@ public:
 	void OnUpdate( CHostageImprov *improv ) override;
 	void OnExit( CHostageImprov *improv ) override;
 	const char *GetName() const override { return "Idle"; }
-	void OnMoveToSuccess( const Vector &goal ) override;
-	void OnMoveToFailure( const Vector &goal, MoveToFailureType reason ) override;
-	void OnInjury( float amount ) override;
+	void OnMoveToSuccess( const Vector &goal ) override { m_moveState = MoveDone; }
+	void OnMoveToFailure( const Vector &goal, MoveToFailureType reason ) override { m_moveState = MoveFailed; }
+	void OnInjury( float amount ) override { m_fleeTimer.Invalidate(); m_mustFlee = true; }
 	void UpdateStationaryAnimation( CHostageImprov *improv ) override;
 
 private:
@@ -61,7 +62,7 @@ public:
 	void OnExit( CHostageImprov *improv ) override;
 	const char *GetName() const override { return "Escape:ToCover"; }
 	void OnMoveToFailure( const Vector &goal, MoveToFailureType reason ) override;
-	void SetRescueGoal( const Vector &goal ) { m_rescueGoal = goal; }
+	void SetRescueGoal( const Vector &rescueGoal ) { m_rescueGoal = rescueGoal; }
 
 private:
 	Vector m_rescueGoal;
@@ -98,7 +99,7 @@ public:
 	void OnEnter( CHostageImprov *improv ) override;
 	void OnUpdate( CHostageImprov *improv ) override;
 	void OnExit( CHostageImprov *improv ) override;
-	void OnMoveToFailure( const Vector &goal, MoveToFailureType reason ) override;
+	void OnMoveToFailure( const Vector &goal, MoveToFailureType reason ) override { m_behavior.OnMoveToFailure( goal, reason ); }
 	const char *GetName() const override { return "Escape"; }
 	void ToCover() { m_behavior.SetState( &m_toCoverState ); }
 	void LookAround() { m_behavior.SetState( &m_lookAroundState ); }
@@ -161,13 +162,13 @@ public:
 	void OnExit( CHostageImprov *improv ) override;
 	const char *GetName() const override { return "Animate"; }
 	void Reset();
-	void AddSequence( CHostageImprov *improv, const char *name, float holdTime, float rate );
+	void AddSequence( CHostageImprov *improv, const char *seqName, float holdTime, float rate );
 	void AddSequence( CHostageImprov *improv, int activity, float holdTime, float rate );
 	bool IsBusy() const { return m_sequenceCount != 0; }
-	bool IsPlaying( CHostageImprov *improv, const char *name ) const;
+	bool IsPlaying( CHostageImprov *improv, const char *seqName ) const;
 	int GetCurrentSequenceID() const { return m_sequence[m_currentSequence].seqID; }
 	PerformanceType GetPerformance() const { return m_performance; }
-	void SetPerformance( PerformanceType type ) { m_performance = type; }
+	void SetPerformance( PerformanceType performance ) { m_performance = performance; }
 
 private:
 	enum { MAX_SEQUENCES = 8 };
@@ -177,7 +178,7 @@ private:
 		float holdTime;
 		float rate;
 	};
-	void StartSequence( CHostageImprov *improv, const SeqInfo *sequence );
+	void StartSequence( CHostageImprov *improv, const SeqInfo *seqInfo );
 	bool IsDoneHolding();
 	SeqInfo m_sequence[MAX_SEQUENCES];
 	int m_sequenceCount;

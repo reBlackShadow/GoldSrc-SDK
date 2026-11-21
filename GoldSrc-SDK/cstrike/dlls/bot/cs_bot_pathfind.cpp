@@ -1,3 +1,12 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose: 
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
@@ -9,77 +18,50 @@
 #include "buildslave_assert.h"
 #define ASSERT_FILE BUILDSLAVE_PATH( L"cstrike\\dlls\\bot\\cs_bot_pathfind.cpp" )
 
-float PathCost::operator()( CNavArea* area, CNavArea* fromArea, const CNavLadder* ladder )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Compute shortest path to goal position via A* algorithm
+ * If 'goalArea' is NULL, path will get as close as it can.
+ */
+bool CCSBot::ComputePath( CNavArea *goalArea, const Vector *goal, RouteType route )
 {
-	if ( fromArea == NULL && m_route == FASTEST_ROUTE )
-		return 0.0f;
-	const float aggression = m_bot->GetProfile()->GetAggression();
-	const float dangerPenalty = (1.0f - aggression * 0.95f) * 100.0f;
-	if ( fromArea == NULL )
-		return area->GetDanger( m_bot->m_iTeam - 1 ) * dangerPenalty;
-
-	float distance = ladder ? ladder->m_length : (*area->GetCenter() - *fromArea->GetCenter()).Length();
-	float cost = fromArea->GetCostSoFar() + distance;
-	if ( cv_bot_zombie.value > 0.0f )
-		return cost;
-
-	if ( !area->IsConnected( fromArea, NUM_DIRECTIONS ) )
-	{
-		float damage = -fromArea->ComputeHeightChange( area ) * 0.2178f - 26.0f;
-		if ( damage > 0.0f )
-		{
-			if ( damage + 10.0f >= m_bot->pev->health )
-				return -1.0f;
-			if ( m_route != FASTEST_ROUTE || damage > 15.0f * aggression + 10.0f )
-				cost += damage * (100.0f * damage);
-		}
-	}
-	if ( area->GetAttributes() & NAV_CROUCH )
-	{
-		float penalty = m_route == FASTEST_ROUTE ? 20.0f : 5.0f;
-		if ( m_bot->GetHostageEscortCount() )
-			penalty *= 3.0f;
-		cost += penalty * distance;
-	}
-	if ( area->GetAttributes() & NAV_JUMP )
-		cost += distance;
-	if ( m_route == SAFEST_ROUTE )
-		cost += area->GetDanger( m_bot->m_iTeam - 1 ) * (distance * dangerPenalty);
-	if ( !m_bot->IsAttacking() )
-	{
-		float size = (area->GetSizeX() + area->GetSizeY()) * 0.5f;
-		if ( size >= 1.0f )
-			cost += area->GetPlayerCount( m_bot->m_iTeam, m_bot ) * 50000.0f / size;
-	}
-	return cost;
-}
-
-bool CCSBot::ComputePath( CNavArea* goalArea, const Vector* goalPosition, RouteType route )
-{
+	//
+	// Throttle re-pathing
+	//
 	if ( !m_repathTimer.IsElapsed() )
 		return false;
+
+	// randomize to distribute CPU load
 	m_repathTimer.Start( RANDOM_FLOAT( 0.4f, 0.6f ) );
-	m_pathLength = 0;
-	m_ladder = NULL;
-	if ( m_lastKnownArea == NULL || (goalArea == NULL && goalPosition == NULL) )
+
+	DestroyPath();
+	if ( m_lastKnownArea == NULL || (goalArea == NULL && goal == NULL) )
 		return false;
 
-	Vector goal = goalPosition ? *goalPosition : *goalArea->GetCenter();
+	// note final specific position
+	Vector pathEndPosition = goal ? *goal : *goalArea->GetCenter();
+
+	// make sure path end position is on the ground
 	if ( goalArea )
 	{
-		goal.z = goalArea->GetZ( &goal );
+		pathEndPosition.z = goalArea->GetZ( &pathEndPosition );
+
+		// if we are already in the goal area, build trivial path
 		if ( m_lastKnownArea == goalArea )
 		{
-			BuildTrivialPath( &goal );
+			BuildTrivialPath( &pathEndPosition );
 			return true;
 		}
 	}
 	else
-		GetGroundHeight( &goal, &goal.z, NULL );
+		GetGroundHeight( &pathEndPosition, &pathEndPosition.z, NULL );
 
-	CNavArea* closestArea;
+	//
+	// Compute shortest path to goal
+	//
+	CNavArea *closestArea;
 	PathCost cost( this, route );
-	if ( !NavAreaBuildPath( m_lastKnownArea, goalArea, goalPosition, cost, &closestArea ) )
+	if ( !NavAreaBuildPath( m_lastKnownArea, goalArea, goal, cost, &closestArea ) )
 	{
 		goalArea = closestArea;
 		if ( goalArea == NULL )
@@ -88,144 +70,206 @@ bool CCSBot::ComputePath( CNavArea* goalArea, const Vector* goalPosition, RouteT
 	else if ( goalArea == NULL )
 		return false;
 
+	//
+	// Build path by following parent links
+	//
+
+	// get count
 	int count = 0;
-	for ( CNavArea* area = goalArea; area; area = area->GetParent() )
+	for ( CNavArea *area = goalArea; area; area = area->GetParent() )
 		++count;
+
+	// save room for endpoint
 	if ( count > 255 )
 		count = 255;
 	else if ( count == 1 )
 	{
-		BuildTrivialPath( &goal );
+		BuildTrivialPath( &pathEndPosition );
 		return true;
 	}
+
+	// build path
 	m_pathLength = count;
-	for ( CNavArea* area = goalArea; count && area; area = area->GetParent() )
+	for ( CNavArea *area = goalArea; count && area; area = area->GetParent() )
 	{
 		--count;
 		m_path[count].area = area;
 		m_path[count].how = area->GetParentHow();
 	}
+
+	// compute path positions
 	if ( !ComputePathPositions() )
 	{
 		PrintIfWatched( "Error building path\n" );
-		m_pathLength = 0;
-		m_ladder = NULL;
+		DestroyPath();
 		return false;
 	}
-	if ( goalPosition == NULL )
+	if ( goal == NULL )
 	{
-		const PathSegment& last = m_path[m_pathLength - 1];
+		const ConnectInfo &last = m_path[m_pathLength - 1];
 		switch ( last.how )
 		{
 		case GO_NORTH:
 		case GO_SOUTH:
-			goal.x = last.position.x;
-			goal.y = goalArea->GetCenter()->y;
+			pathEndPosition.x = last.pos.x;
+			pathEndPosition.y = goalArea->GetCenter()->y;
 			break;
 		case GO_EAST:
 		case GO_WEST:
-			goal.x = goalArea->GetCenter()->x;
-			goal.y = last.position.y;
+			pathEndPosition.x = goalArea->GetCenter()->x;
+			pathEndPosition.y = last.pos.y;
 			break;
 		default:
 			break;
 		}
-		GetGroundHeight( &goal, &goal.z, NULL );
+		GetGroundHeight( &pathEndPosition, &pathEndPosition.z, NULL );
 	}
-	PathSegment& end = m_path[m_pathLength++];
+
+	// append path end position
+	ConnectInfo &end = m_path[m_pathLength++];
 	end.area = goalArea;
 	end.how = NUM_TRAVERSE_TYPES;
-	end.position = goal;
+	end.pos = pathEndPosition;
 	end.ladder = NULL;
+
+	// do movement setup
 	m_pathIndex = 1;
 	m_areaEnteredTimestamp = gpGlobals->time;
 	m_spotEncounter = NULL;
-	m_goalPosition = m_path[1].position;
+	m_goalPosition = m_path[1].pos;
 	if ( m_path[1].ladder )
 		SetupLadderMovement();
 	else
-		m_ladder = NULL;
+		m_pathLadder = NULL;
 	return true;
 }
 
-void CCSBot::BuildTrivialPath( const Vector* goal )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Build trivial path to goal, assuming we are already in the same area
+ */
+void CCSBot::BuildTrivialPath( const Vector *goal )
 {
 	m_pathIndex = 1;
 	m_pathLength = 2;
+
 	m_path[0].area = m_lastKnownArea;
-	m_path[0].position = pev->origin;
-	m_path[0].position.z = m_lastKnownArea->GetZ( &pev->origin );
+	m_path[0].pos = pev->origin;
+	m_path[0].pos.z = m_lastKnownArea->GetZ( &pev->origin );
 	m_path[0].ladder = NULL;
 	m_path[0].how = NUM_TRAVERSE_TYPES;
+
 	m_path[1].area = m_lastKnownArea;
-	m_path[1].position = *goal;
-	m_path[1].position.z = m_lastKnownArea->GetZ( goal );
+	m_path[1].pos = *goal;
+	m_path[1].pos.z = m_lastKnownArea->GetZ( goal );
 	m_path[1].ladder = NULL;
 	m_path[1].how = NUM_TRAVERSE_TYPES;
+
 	m_spotEncounter = NULL;
-	m_ladder = NULL;
+	m_pathLadder = NULL;
 	m_areaEnteredTimestamp = gpGlobals->time;
+
 	m_goalPosition = *goal;
 }
 
-void CCSBot::SetPathIndex( int index )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Set the current index along the path
+ */
+void CCSBot::SetPathIndex( int newIndex )
 {
-	m_pathIndex = std::min( m_pathLength - 1, index );
+	m_pathIndex = std::min( m_pathLength - 1, newIndex );
 	m_areaEnteredTimestamp = gpGlobals->time;
+
 	if ( m_path[m_pathIndex].ladder )
 	{
 		SetupLadderMovement();
-		return;
 	}
-	if ( m_pathIndex > 1 && m_pathIndex < m_pathLength )
-		m_spotEncounter = m_path[m_pathIndex - 1].area->GetSpotEncounter( m_path[m_pathIndex - 2].area, m_path[m_pathIndex].area );
 	else
-		m_spotEncounter = NULL;
-	m_ladder = NULL;
+	{
+		// get our "encounter spots" for this leg of the path
+		if ( m_pathIndex > 1 && m_pathIndex < m_pathLength )
+			m_spotEncounter = m_path[m_pathIndex - 1].area->GetSpotEncounter( m_path[m_pathIndex - 2].area, m_path[m_pathIndex].area );
+		else
+			m_spotEncounter = NULL;
+
+		m_pathLadder = NULL;
+	}
 }
 
-bool CCSBot::ComputePathPositions()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Determine actual path positions bot will move between along the path
+ */
+bool CCSBot::ComputePathPositions( void )
 {
 	if ( m_pathLength == 0 )
 		return false;
-	m_path[0].position = *m_path[0].area->GetCenter();
+
+	// start in first area's center
+	m_path[0].pos = *m_path[0].area->GetCenter();
 	m_path[0].ladder = NULL;
 	m_path[0].how = NUM_TRAVERSE_TYPES;
+
 	for ( int i = 1; i < m_pathLength; ++i )
 	{
-		PathSegment& segment = m_path[i];
-		CNavArea* from = m_path[i - 1].area;
-		if ( segment.how <= GO_WEST )
+		ConnectInfo &to = m_path[i];
+		CNavArea *from = m_path[i - 1].area;
+		if ( to.how <= GO_WEST )		// walk along the floor to the next area
 		{
-			segment.ladder = NULL;
-			NavDirType direction = static_cast<NavDirType>( segment.how );
-			from->ComputeClosestPointInPortal( segment.area, direction, &m_path[i - 1].position, &segment.position );
-			AddDirectionVector( &segment.position, direction, 5.0f );
-			segment.position.z = from->GetZ( &segment.position );
-			if ( !segment.area->IsConnected( from, NUM_DIRECTIONS ) )
+			to.ladder = NULL;
+
+			// compute next point, keeping path as straight as possible
+			NavDirType direction = (NavDirType)to.how;
+			from->ComputeClosestPointInPortal( to.area, direction, &m_path[i - 1].pos, &to.pos );
+
+			// move goal position into the goal area a bit
+			AddDirectionVector( &to.pos, direction, 5.0f );
+
+			// we need to walk out of "from" area, so keep Z where we can reach it
+			to.pos.z = from->GetZ( &to.pos );
+
+			// if this is a "jump down" connection, we must insert an additional point on the path
+			if ( !to.area->IsConnected( from, NUM_DIRECTIONS ) )
 			{
+				// this is a "jump down" link
+
+				// shift top of "jump down" out a bit to "get over the ledge"
 				Vector step( 0, 0, 0 );
 				AddDirectionVector( &step, direction, 25.0f );
-				segment.position = segment.position + step;
+				to.pos = to.pos + step;
+
+				// insert a duplicate node to represent the bottom of the fall
 				if ( m_pathLength <= 254 )
 				{
+					// copy nodes down
 					for ( int j = m_pathLength - 1; j >= i; --j )
 						m_path[j + 1] = m_path[j];
+
+					// path is one node longer
 					++m_pathLength;
-					m_path[i + 1].position = segment.position + step;
-					m_path[i + 1].position.z = segment.area->GetZ( &m_path[i + 1].position );
+
+					m_path[i + 1].pos = to.pos + step;
+
+					// put this one at the bottom of the fall
+					m_path[i + 1].pos.z = to.area->GetZ( &m_path[i + 1].pos );
+
+					// move index ahead into the new node we just duplicated
 					++i;
 				}
 			}
 		}
-		else if ( segment.how == GO_LADDER_UP || segment.how == GO_LADDER_DOWN )
+		else if ( to.how == GO_LADDER_UP || to.how == GO_LADDER_DOWN )
 		{
-			const NavLadderList* ladders = from->GetLadderList( segment.how == GO_LADDER_UP ? LADDER_UP : LADDER_DOWN );
-			const CNavLadder* ladder = NULL;
-			for ( NavLadderList::const_iterator iter = ladders->begin(); iter != ladders->end(); ++iter )
+			// find our ladder
+			const NavLadderList *list = from->GetLadderList( to.how == GO_LADDER_UP ? LADDER_UP : LADDER_DOWN );
+			const CNavLadder *ladder = NULL;
+			for ( NavLadderList::const_iterator iter = list->begin(); iter != list->end(); ++iter )
 			{
-				const CNavLadder* candidate = *iter;
-				if ( segment.how == GO_LADDER_UP ? (candidate->m_topForwardArea == segment.area || candidate->m_topLeftArea == segment.area || candidate->m_topRightArea == segment.area) : candidate->m_bottomArea == segment.area )
+				const CNavLadder *candidate = *iter;
+
+				// can't use "behind" area when ascending...
+				if ( to.how == GO_LADDER_UP ? (candidate->m_topForwardArea == to.area || candidate->m_topLeftArea == to.area || candidate->m_topRightArea == to.area) : candidate->m_bottomArea == to.area )
 				{
 					ladder = candidate;
 					break;
@@ -236,60 +280,94 @@ bool CCSBot::ComputePathPositions()
 				PrintIfWatched( "ERROR: Can't find ladder in path\n" );
 				return false;
 			}
-			segment.ladder = ladder;
-			segment.position = segment.how == GO_LADDER_UP ? ladder->m_bottom : ladder->m_top;
-			NavDirType direction = segment.how == GO_LADDER_UP ? ladder->m_dir : OppositeDirection( ladder->m_dir );
-			AddDirectionVector( &segment.position, direction, 32.0f );
+			to.ladder = ladder;
+			to.pos = to.how == GO_LADDER_UP ? ladder->m_bottom : ladder->m_top;
+			NavDirType direction = to.how == GO_LADDER_UP ? ladder->m_dir : OppositeDirection( ladder->m_dir );
+			AddDirectionVector( &to.pos, direction, 32.0f );
 		}
 	}
+
 	return true;
 }
 
-float CCSBot::GetPathDistanceRemaining() const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return estimated distance left to travel along path
+ */
+float CCSBot::GetPathDistanceRemaining( void ) const
 {
 	if ( m_pathLength == 0 )
 		return -1.0f;
-	int index = std::min( m_pathLength - 1, m_pathIndex );
-	const Vector* previous = m_path[m_pathIndex].area->GetCenter();
-	float distance = 0.0f;
-	for ( int i = index + 1; i < m_pathLength; ++i )
+
+	int idx = std::min( m_pathLength - 1, m_pathIndex );
+
+	const Vector *prevCenter = m_path[m_pathIndex].area->GetCenter();
+	float dist = 0.0f;
+	for ( int i = idx + 1; i < m_pathLength; ++i )
 	{
-		const Vector* center = m_path[i].area->GetCenter();
-		distance += (*center - *previous).Length();
-		previous = center;
+		const Vector *center = m_path[i].area->GetCenter();
+		dist += (*center - *prevCenter).Length();
+		prevCenter = center;
 	}
-	return distance;
+
+	return dist;
 }
 
-int CCSBot::FindClosestPointOnPath( const Vector* position, int start, int end, Vector* closest ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Compute closest point on path to given point
+ * NOTE: This does not do line-of-sight tests, so closest point may be thru the floor, etc
+ */
+int CCSBot::FindClosestPointOnPath( const Vector *worldPos, int startIndex, int endIndex, Vector *close ) const
 {
-	if ( m_pathLength == 0 || closest == NULL )
+	if ( m_pathLength == 0 || close == NULL )
 		return 0;
-	float bestDistance = 10000000000.0f;
-	for ( int i = start; i <= end; ++i )
+
+	float closeDistSq = 10000000000.0f;
+
+	for ( int i = startIndex; i <= endIndex; ++i )
 	{
-		const Vector& from = m_path[i - 1].position;
-		const Vector& to = m_path[i].position;
-		Vector direction = to - from;
-		float length = direction.NormalizeInPlace();
-		float along = DotProduct( *position - from, direction );
-		Vector point = along <= 0.0f ? from : (along < length ? from + direction * along : to);
-		float distance = (point - *position).LengthSquared();
-		if ( bestDistance > distance )
+		const Vector &from = m_path[i - 1].pos;
+		const Vector &to = m_path[i].pos;
+
+		// compute ray along this path segment
+		Vector along = to - from;
+
+		// make it a unit vector along the path
+		float length = along.NormalizeInPlace();
+
+		// find distance of closest point on ray
+		float closeLength = DotProduct( *worldPos - from, along );
+
+		// constrain point to be on path segment
+		Vector pos = closeLength <= 0.0f ? from : (closeLength < length ? from + along * closeLength : to);
+
+		float distSq = (pos - *worldPos).LengthSquared();
+
+		// keep the closest point so far
+		if ( closeDistSq > distSq )
 		{
-			*closest = point;
-			bestDistance = distance;
+			*close = pos;
+			closeDistSq = distSq;
 		}
 	}
+
 	return 1;
 }
 
-int CCSBot::FindOurPositionOnPath( Vector* closest, bool local ) const
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Return the closest point to our current position on our current path
+ * If "local" is true, only check the portion of the path surrounding m_pathIndex.
+ */
+int CCSBot::FindOurPositionOnPath( Vector *close, bool local ) const
 {
 	if ( m_pathLength == 0 )
 		return -1;
+
 	Vector feet = pev->origin;
 	feet.z -= IsCrouching() ? 18.0f : 36.0f;
+
 	int start = 1;
 	int end = m_pathLength;
 	if ( local )
@@ -297,347 +375,539 @@ int CCSBot::FindOurPositionOnPath( Vector* closest, bool local ) const
 		start = std::max( 1, m_pathIndex - 3 );
 		end = std::min( end, m_pathIndex + 3 );
 	}
-	float bestDistance = 10000000000.0f;
-	int best = -1;
+
+	float closeDistSq = 10000000000.0f;
+	int closeIndex = -1;
 	for ( int i = start; i < end; ++i )
 	{
-		const Vector& from = m_path[i - 1].position;
-		const Vector& to = m_path[i].position;
-		Vector direction = to - from;
-		float length = direction.NormalizeInPlace();
-		float along = DotProduct( feet - from, direction );
-		Vector point = along <= 0.0f ? from : (along < length ? from + direction * along : to);
-		float distance = (point - feet).LengthSquared();
-		if ( bestDistance > distance )
+		const Vector &from = m_path[i - 1].pos;
+		const Vector &to = m_path[i].pos;
+
+		// compute ray along this path segment
+		Vector along = to - from;
+
+		// make it a unit vector along the path
+		float length = along.NormalizeInPlace();
+
+		// find distance of closest point on ray
+		float closeLength = DotProduct( feet - from, along );
+
+		// constrain point to be on path segment
+		Vector pos = closeLength <= 0.0f ? from : (closeLength < length ? from + along * closeLength : to);
+
+		float distSq = (pos - feet).LengthSquared();
+
+		// keep the closest point so far
+		if ( closeDistSq > distSq )
 		{
 			Vector traceStart = feet + Vector( 0, 0, 36 );
-			Vector traceEnd = point + Vector( 0, 0, 36 );
-			edict_t* ignore = NULL;
-			TraceResult trace;
+			Vector traceEnd = pos + Vector( 0, 0, 36 );
+			edict_t *ignore = NULL;
+			TraceResult result;
 			for ( ;; )
 			{
-				UTIL_TraceLine( traceStart, traceEnd, ignore_monsters, ignore, &trace );
-				if ( trace.flFraction == 1.0f )
+				UTIL_TraceLine( traceStart, traceEnd, ignore_monsters, ignore, &result );
+				if ( result.flFraction == 1.0f )
 					break;
-				ignore = trace.pHit;
-				entvars_t* hit = VARS( ignore );
+				ignore = result.pHit;
+				entvars_t *hit = VARS( ignore );
 				if ( !FClassnameIs( hit, "func_door" ) && !FClassnameIs( hit, "func_door_rotating" ) && (!FClassnameIs( hit, "func_breakable" ) || hit->takedamage != DAMAGE_YES) )
 					break;
 				Vector step = traceEnd - (feet + Vector( 0, 0, 36 ));
 				step.NormalizeInPlace();
-				traceStart = trace.vecEndPos + step * 5.0f;
+				traceStart = result.vecEndPos + step * 5.0f;
 			}
-			if ( trace.flFraction == 1.0f )
+			if ( result.flFraction == 1.0f )
 			{
-				if ( closest )
-					*closest = point;
-				bestDistance = distance;
-				best = i - 1;
+				if ( close )
+					*close = pos;
+				closeDistSq = distSq;
+				closeIndex = i - 1;
 			}
 		}
 	}
-	return best;
+
+	return closeIndex;
 }
 
-int CCSBot::FindPathPoint( float aheadRange, Vector* point, int* previousIndex )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Compute a point a fixed distance ahead along our path.
+ * Returns path index just after point.
+ */
+int CCSBot::FindPathPoint( float aheadRange, Vector *point, int *prevIndex )
 {
+	// finds the closest point on local area of path, and returns the path index just prior to it
 	Vector close;
-	int start = FindOurPositionOnPath( &close, true );
-	if ( previousIndex )
-		*previousIndex = start;
-	if ( start <= 0 )
+	int startIndex = FindOurPositionOnPath( &close, true );
+
+	if ( prevIndex )
+		*prevIndex = startIndex;
+
+	if ( startIndex <= 0 )
+	{
+		// went off the end of the path
+		// or next point in path is unwalkable (ie: jump-down)
+		// keep same point
 		return m_pathIndex;
+	}
+
+	// if we are crouching, just follow the path exactly
 	if ( IsCrouching() )
 	{
-		int index = std::min( start + 1, m_pathLength - 1 );
-		*point = m_path[index].position;
+		// we want to move to the immediately next point along the path from where we are now
+		int index = std::min( startIndex + 1, m_pathLength - 1 );
+
+		*point = m_path[index].pos;
+
+		// if we are very close to the next point in the path, skip ahead to the next one to avoid wiggling
+		// we must do a 2D check here, in case the goal point is floating in space due to jump down, etc
 		while ( (*point - close).Make2D().IsLengthLessThan( 20.0f ) )
 		{
 			if ( ++index >= m_pathLength )
 				return m_pathLength - 1;
-			*point = m_path[index].position;
+
+			*point = m_path[index].pos;
 		}
+
 		return index;
 	}
-	while ( start < m_pathLength - 1 && (m_path[start + 1].position - close).Make2D().IsLengthLessThan( 20.0f ) )
-		++start;
-	if ( start > m_pathIndex && start < m_pathLength && (m_path[start].ladder || (m_path[start].area->GetAttributes() & NAV_JUMP)) )
+
+	// make sure we use a node a minimum distance ahead of us, to avoid wiggling 
+	while ( startIndex < m_pathLength - 1 && (m_path[startIndex + 1].pos - close).Make2D().IsLengthLessThan( 20.0f ) )
+		++startIndex;
+
+	if ( startIndex > m_pathIndex && startIndex < m_pathLength && (m_path[startIndex].ladder || (m_path[startIndex].area->GetAttributes() & NAV_JUMP)) )
 	{
-		*point = m_path[start].position;
-		return start;
+		*point = m_path[startIndex].pos;
+		return startIndex;
 	}
-	start = std::min( start + 1, m_pathLength - 1 );
-	if ( m_path[start].ladder || (m_path[start].area->GetAttributes() & NAV_JUMP) )
+
+	// we need the point just *ahead* of us
+	startIndex = std::min( startIndex + 1, m_pathLength - 1 );
+
+	if ( m_path[startIndex].ladder || (m_path[startIndex].area->GetAttributes() & NAV_JUMP) )
 	{
-		*point = m_path[start].position;
-		return start;
+		*point = m_path[startIndex].pos;
+		return startIndex;
 	}
-	Vector initialDirection = m_path[start].position - m_path[start - 1].position;
-	initialDirection.NormalizeInPlace();
+
+	// note direction of path segment we are standing on
+	Vector initDir = m_path[startIndex].pos - m_path[startIndex - 1].pos;
+	initDir.NormalizeInPlace();
+
 	Vector feet = pev->origin;
 	feet.z -= IsCrouching() ? 18.0f : 36.0f;
 	Vector eyes = feet + Vector( 0, 0, 36 );
-	Vector previousDirection = initialDirection;
-	float range = 0.0f;
+	Vector prevDir = initDir;
+	float rangeSoFar = 0.0f;
+
+	// this flag is true if our ahead point is visible
 	bool visible = true;
-	bool corner = false;
-	int index;
-	for ( index = start; index < m_pathLength; ++index )
+
+	// step along the path until we pass aheadRange
+	bool isCorner = false;
+	int i;
+	for ( i = startIndex; i < m_pathLength; ++i )
 	{
-		const Vector& position = m_path[index].position;
-		Vector direction = (position - m_path[index - 1].position).Normalize();
-		if ( DotProduct( direction, initialDirection ) < 0.0f )
+		const Vector &pos = m_path[i].pos;
+		Vector dir = (pos - m_path[i - 1].pos).Normalize();
+
+		// don't allow path to double-back from our starting direction (going upstairs, down curved passages, etc)
+		if ( DotProduct( dir, initDir ) < 0.0f )
 		{
-			--index;
+			--i;
 			break;
 		}
-		if ( DotProduct( direction, previousDirection ) < 0.5f )
+
+		// if the path turns a corner, we want to move towards the corner, not into the wall/stairs/etc
+		if ( DotProduct( dir, prevDir ) < 0.5f )
 		{
-			corner = true;
-			--index;
+			isCorner = true;
+			--i;
 			break;
 		}
-		Vector probe = position + Vector( 0, 0, 36 );
+
+		// don't use points we cant see
+		Vector probe = pos + Vector( 0, 0, 36 );
 		if ( !IsWalkableTraceLineClear( eyes, probe, WALK_THRU_BREAKABLES ) )
 		{
+			// presumably, the previous point is visible, so we will interpolate
 			visible = false;
 			break;
 		}
-		if ( m_path[index].ladder || (m_path[index].area->GetAttributes() & NAV_JUMP) )
+
+		// if we encounter a ladder or jump area, we must stop
+		if ( m_path[i].ladder || (m_path[i].area->GetAttributes() & NAV_JUMP) )
 			break;
-		range += (position - (index == start ? feet : m_path[index - 1].position)).Length2D();
-		if ( range >= aheadRange )
+
+		rangeSoFar += (pos - (i == startIndex ? feet : m_path[i - 1].pos)).Length2D();
+
+		// stop if we have gone farther than aheadRange
+		if ( rangeSoFar >= aheadRange )
 			break;
-		previousDirection = direction;
+
+		prevDir = dir;
 	}
-	int after = std::max( start, std::min( index, m_pathLength - 1 ) );
-	if ( after == 0 )
-		*point = m_path[0].position;
+
+	int afterIndex = std::max( startIndex, std::min( i, m_pathLength - 1 ) );
+
+	// compute point on the path at aheadRange
+	if ( afterIndex == 0 )
+		*point = m_path[0].pos;
 	else
 	{
-		const Vector& before = m_path[after - 1].position;
-		Vector delta = m_path[after].position - before;
-		float length = delta.Length2D();
-		float fraction = 1.0f - (range - aheadRange) / length;
-		if ( fraction < 0.0f )
-			fraction = 0.0f;
-		else if ( fraction > 1.0f )
-			fraction = 1.0f;
-		*point = before + delta * fraction;
+		// interpolate point along path segment
+		const Vector &beforePoint = m_path[afterIndex - 1].pos;
+		Vector to = m_path[afterIndex].pos - beforePoint;
+		float length = to.Length2D();
+
+		float t = 1.0f - (rangeSoFar - aheadRange) / length;
+
+		if ( t < 0.0f )
+			t = 0.0f;
+		else if ( t > 1.0f )
+			t = 1.0f;
+
+		*point = beforePoint + to * t;
+
+		// if afterPoint wasn't visible, slide point backwards towards beforePoint until it is
 		if ( !visible )
 		{
 			Vector probe = *point + Vector( 0, 0, 36 );
-			while ( fraction > 0.0f && !IsWalkableTraceLineClear( eyes, probe, WALK_THRU_BREAKABLES ) )
+			while ( t > 0.0f && !IsWalkableTraceLineClear( eyes, probe, WALK_THRU_BREAKABLES ) )
 			{
-				fraction -= 25.0f / length;
-				*point = before + delta * fraction;
+				t -= 25.0f / length;
+				*point = beforePoint + to * t;
 			}
-			if ( fraction <= 0.0f )
-				*point = before;
+
+			if ( t <= 0.0f )
+				*point = beforePoint;
 		}
 	}
-	if ( !corner )
+
+	// if position found is too close to us, or behind us, force it farther down the path so we don't stop and wiggle
+	if ( !isCorner )
 	{
 		Vector2D toPoint = (*point - pev->origin).Make2D();
-		if ( DotProduct( toPoint, initialDirection.Make2D() ) < 0.0f || toPoint.IsLengthLessThan( 50.0f ) )
+		if ( DotProduct( toPoint, initDir.Make2D() ) < 0.0f || toPoint.IsLengthLessThan( 50.0f ) )
 		{
-			for ( index = start; index < m_pathLength; ++index )
+			for ( i = startIndex; i < m_pathLength; ++i )
 			{
-				toPoint = (m_path[index].position - pev->origin).Make2D();
-				if ( m_path[index].ladder || (m_path[index].area->GetAttributes() & NAV_JUMP) || toPoint.IsLengthGreaterThan( 50.0f ) )
+				toPoint = (m_path[i].pos - pev->origin).Make2D();
+				if ( m_path[i].ladder || (m_path[i].area->GetAttributes() & NAV_JUMP) || toPoint.IsLengthGreaterThan( 50.0f ) )
 				{
-					*point = m_path[index].position;
-					start = index;
+					*point = m_path[i].pos;
+					startIndex = i;
 					break;
 				}
 			}
-			if ( index == m_pathLength )
+
+			if ( i == m_pathLength )
 			{
-				*point = m_path[m_pathLength - 1].position;
-				start = m_pathLength - 1;
+				*point = m_path[m_pathLength - 1].pos;
+				startIndex = m_pathLength - 1;
 			}
 		}
 	}
-	return std::min( start, m_pathLength - 1 );
+
+	// m_pathIndex should always be the next point on the path, even if we're not moving directly towards it
+	return std::min( startIndex, m_pathLength - 1 );
 }
 
-int CCSBot::UpdatePathMovement( bool allowSpeedChange )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Move along the path. Return false if end of path reached.
+ */
+CCSBot::PathResult CCSBot::UpdatePathMovement( bool allowSpeedChange )
 {
 	if ( m_pathLength == 0 )
-		return 2;
+		return PATH_FAILURE;
+
 	if ( cv_bot_walk.value != 0.0f )
 		Walk();
+
+	//
+	// If we are navigating a ladder, it overrides all other path movement until complete
+	//
 	if ( UpdateLadderMovement() )
-		return 0;
+		return PROGRESSING;
+
+	// ladder failure can destroy the path
 	if ( m_pathLength == 0 )
-		return 2;
+		return PATH_FAILURE;
+
+	// we are not supposed to be on a ladder - if we are, jump off
 	if ( IsOnLadder() )
 		Jump( true );
+
 	ASSERT_AT( m_pathIndex < m_pathLength, 1324 );
-	bool nearEnd = false;
+
+	//
+	// Check if reached the end of the path
+	//
+	bool nearEndOfPath = false;
 	if ( m_pathIndex >= m_pathLength - 1 )
 	{
 		Vector feet = pev->origin;
 		feet.z -= IsCrouching() ? 18.0f : 36.0f;
-		float distance = (m_path[m_pathLength - 1].position - feet).LengthSquared();
+		float distance = (m_path[m_pathLength - 1].pos - feet).LengthSquared();
+
+		// walk as we get close to the goal position to ensure we hit it
 		if ( distance < 40000.0f )
 		{
+			// don't walk if crouching - too slow
 			if ( !IsCrouching() && allowSpeedChange )
 				Walk();
+
 			if ( distance < 400.0f )
 			{
-				m_pathLength = 0;
-				m_ladder = NULL;
+				// reached goal position - path complete
+				DestroyPath();
+
+				/// @todo We should push and pop walk state here, in case we want to continue walking after reaching goal
 				if ( allowSpeedChange )
 					Run();
-				return 1;
+
+				return END_OF_PATH;
 			}
-			nearEnd = distance < 2500.0f;
+
+			// note if we are near the end of the path
+			nearEndOfPath = distance < 2500.0f;
 		}
 	}
-	int behind = 0;
-	int next = FindPathPoint( 300.0f, &m_goalPosition, &behind );
-	if ( m_pathIndex < m_pathLength - 1 && (m_goalPosition - pev->origin).IsLengthLessThan( 100.0f ) )
+
+	//
+	// To keep us moving smoothly, we will move towards
+	// a point farther ahead of us down our path.
+	//
+	int prevIndex = 0;	// closest index on path just prior to where we are now
+	const float aheadRange = 300.0f;
+	int newIndex = FindPathPoint( aheadRange, &m_goalPosition, &prevIndex );
+
+	// if goal position is near to us, we must be about to go around a corner - so look ahead!
+	const float nearCornerRange = 100.0f;
+	if ( m_pathIndex < m_pathLength - 1 && (m_goalPosition - pev->origin).IsLengthLessThan( nearCornerRange ) )
 	{
-		m_lookAtState = 0;
-		m_lookAtDescription = NULL;
+		m_lookAtSpotState = 0;
+		m_lookAtDesc = NULL;
 		InhibitLookAround( 0.5f );
 	}
-	if ( next > m_pathIndex )
-		SetPathIndex( next );
-	if ( m_ladder == NULL )
+
+	// if we moved to a new node on the path, setup movement
+	if ( newIndex > m_pathIndex )
 	{
-		bool crouch = false;
-		for ( int i = behind; i < m_pathLength; ++i )
+		SetPathIndex( newIndex );
+	}
+
+	//
+	// Crouching
+	//
+	if ( m_pathLadder == NULL )
+	{
+		// if we are approaching a crouch area, crouch
+		// if there are no crouch areas coming up, stand
+		const float crouchRange = 50.0f;
+		bool didCrouch = false;
+		for ( int i = prevIndex; i < m_pathLength; ++i )
 		{
-			CNavArea* area = m_path[i].area;
-			if ( area->GetAttributes() & NAV_JUMP )
+			CNavArea *to = m_path[i].area;
+			if ( to->GetAttributes() & NAV_JUMP )
 				break;
+
 			Vector close;
-			area->GetClosestPointOnArea( &pev->origin, &close );
-			if ( (close - pev->origin).Make2D().IsLengthGreaterThan( 50.0f ) )
+			to->GetClosestPointOnArea( &pev->origin, &close );
+
+			if ( (close - pev->origin).Make2D().IsLengthGreaterThan( crouchRange ) )
 				break;
-			if ( area->GetAttributes() & NAV_CROUCH )
+
+			if ( to->GetAttributes() & NAV_CROUCH )
 			{
 				Crouch();
-				crouch = true;
+				didCrouch = true;
 				break;
 			}
 		}
-		if ( !crouch && !IsJumping() )
+
+		if ( !didCrouch && !IsJumping() )
+		{
+			// no crouch areas coming up
 			StandUp();
+		}
 	}
+
+	// compute our forward facing angle
 	Vector goalDelta = m_goalPosition - pev->origin;
-	m_lookAheadMovementYaw = UTIL_VecToYaw( goalDelta );
-	Vector look;
+	m_forwardAngle = UTIL_VecToYaw( goalDelta );
+
+	//
+	// Look farther down the path to "lead" our view around corners
+	//
+	Vector toGoal;
 	if ( m_pathIndex == 0 )
-		look = m_path[1].position;
+		toGoal = m_path[1].pos;
 	else if ( m_pathIndex >= m_pathLength )
-		look = m_path[m_pathLength - 1].position - pev->origin;
+		toGoal = m_path[m_pathLength - 1].pos - pev->origin;
 	else
 	{
-		look = m_path[m_pathIndex].position - pev->origin;
-		if ( m_path[m_pathIndex].ladder == NULL && !IsNearJump() && look.Make2D().IsLengthLessThan( 500.0f ) )
+		toGoal = m_path[m_pathIndex].pos - pev->origin;
+
+		// actually aim our view farther down the path
+		const float lookAheadRange = 500.0f;
+		if ( m_path[m_pathIndex].ladder == NULL && !IsNearJump() && toGoal.Make2D().IsLengthLessThan( lookAheadRange ) )
 		{
-			float range = look.Length2D();
-			int index;
-			for ( index = m_pathIndex + 1; index < m_pathLength; ++index )
+			float along = toGoal.Length2D();
+			int i;
+			for ( i = m_pathIndex + 1; i < m_pathLength; ++i )
 			{
-				Vector delta = m_path[index].position - m_path[index - 1].position;
-				float total = range + delta.Length2D();
-				if ( total >= 500.0f )
+				Vector delta = m_path[i].pos - m_path[i - 1].pos;
+				float total = along + delta.Length2D();
+				if ( total >= lookAheadRange )
 				{
-					float fraction = (500.0f - range) / total;
-					Vector position;
-					if ( fraction <= 0.0f )
-						position = m_path[index - 1].position;
-					else if ( fraction >= 1.0f )
-						position = m_path[index].position;
+					// interpolate between points to keep look ahead point at fixed distance
+					float t = (lookAheadRange - along) / total;
+					Vector target;
+					if ( t <= 0.0f )
+						target = m_path[i - 1].pos;
+					else if ( t >= 1.0f )
+						target = m_path[i].pos;
 					else
-						position = m_path[index - 1].position + delta * fraction;
-					look = position - pev->origin;
+						target = m_path[i - 1].pos + delta * t;
+					toGoal = target - pev->origin;
 					break;
 				}
-				range = total;
-				if ( m_path[index].ladder || (m_path[index].area->GetAttributes() & NAV_JUMP) )
+				along = total;
+
+				// if we are coming up to a ladder or a jump, look at it
+				if ( m_path[i].ladder || (m_path[i].area->GetAttributes() & NAV_JUMP) )
 				{
-					look = m_path[index].position - pev->origin;
+					toGoal = m_path[i].pos - pev->origin;
 					break;
 				}
 			}
-			if ( index == m_pathLength )
-				look = m_path[m_pathLength - 1].position - pev->origin;
+			if ( i == m_pathLength )
+				toGoal = m_path[m_pathLength - 1].pos - pev->origin;
 		}
 	}
-	m_lookAheadYaw = UTIL_VecToYaw( look );
+	m_lookAheadAngle = UTIL_VecToYaw( toGoal );
+
+	// initialize "adjusted" goal to current goal
 	Vector adjustedGoal = m_goalPosition;
-	if ( !nearEnd && !IsNearJump() && !IsJumping() )
+
+	//
+	// Use short "feelers" to veer away from close-range obstacles
+	// Feelers come from our ankles, just above StepHeight, so we avoid short walls, too
+	// Don't use feelers if very near the end of the path, or about to jump
+	//
+	/// @todo Consider having feelers at several heights to deal with overhangs, etc.
+	if ( !nearEndOfPath && !IsNearJump() && !IsJumping() )
+	{
 		FeelerReflexAdjustment( &adjustedGoal );
+	}
+
+	// draw debug visualization
 	if ( (cv_bot_traceview.value == 1.0f && IsLocalPlayerWatchingMe()) || cv_bot_traceview.value == 10.0f )
 	{
 		if ( m_pathLength )
 			DrawPath();
-		const Vector& position = m_path[m_pathIndex].position;
-		UTIL_DrawBeamPoints( position, position + Vector( 0, 0, 50 ), 1, 255, 255, 0 );
+
+		const Vector &pos = m_path[m_pathIndex].pos;
+		UTIL_DrawBeamPoints( pos, pos + Vector( 0, 0, 50 ), 1, 255, 255, 0 );
+
 		UTIL_DrawBeamPoints( adjustedGoal, adjustedGoal + Vector( 0, 0, 50 ), 1, 255, 0, 255 );
 		UTIL_DrawBeamPoints( pev->origin, adjustedGoal + Vector( 0, 0, 50 ), 1, 255, 0, 255 );
 	}
-	if ( IsAttacking() || !IsFriendInTheWay( &m_goalPosition ) )
+
+	// dont use adjustedGoal, as it can vary wildly from the feeler adjustment
+	if ( !IsAttacking() && IsFriendInTheWay( &m_goalPosition ) )
 	{
-		if ( m_friendAvoidanceFlag )
+		if ( !m_isWaitingBehindFriend )
 		{
-			m_friendAvoidanceFlag = false;
+			m_isWaitingBehindFriend = true;
+
+			const float politeDuration = 5.0f - 3.0f * GetProfile()->GetAggression();
+			m_politeTimer.Start( politeDuration );
+		}
+		else if ( m_politeTimer.IsElapsed() )
+		{
+			// we have run out of patience
+			m_isWaitingBehindFriend = false;
 			ResetStuckMonitor();
+
+			// repath to avoid clump of friends in the way
+			DestroyPath();
 		}
 	}
-	else if ( !m_friendAvoidanceFlag )
+	else if ( m_isWaitingBehindFriend )
 	{
-		m_friendAvoidanceFlag = true;
-		m_friendAvoidanceTimer.Start( 5.0f - 3.0f * GetProfile()->GetAggression() );
-	}
-	else if ( m_friendAvoidanceTimer.IsElapsed() )
-	{
-		m_friendAvoidanceFlag = false;
+		// we're done waiting for our friend to move
+		m_isWaitingBehindFriend = false;
 		ResetStuckMonitor();
-		m_pathLength = 0;
-		m_ladder = NULL;
 	}
-	if ( !m_friendAvoidanceFlag || m_friendAvoidanceTimer.IsElapsed() )
+
+	//
+	// Move along our path if there are no friends blocking our way,
+	// or we have run out of patience
+	//
+	if ( !m_isWaitingBehindFriend || m_politeTimer.IsElapsed() )
 	{
+		//
+		// Move along path
+		//
 		MoveTowardsPosition( &adjustedGoal );
-		if ( m_stuck && !IsJumping() )
+
+		//
+		// Stuck check
+		//
+		if ( m_isStuck && !IsJumping() )
 			Wiggle();
 	}
+
+	// if our goal is high above us, we must have fallen
 	float feetHeight = pev->origin.z - (IsCrouching() ? 18.0f : 36.0f);
-	bool fell = false;
-	if ( m_goalPosition.z - feetHeight > 58.0f && (pev->origin - m_goalPosition).Make2D().IsLengthLessThan( 75.0f ) )
+	bool didFall = false;
+	if ( m_goalPosition.z - feetHeight > JumpCrouchHeight && (pev->origin - m_goalPosition).Make2D().IsLengthLessThan( 75.0f ) )
 	{
-		if ( m_pathIndex >= m_pathLength - 1 || m_path[m_pathIndex + 1].position.z - feetHeight > 58.0f )
+		// we can't reach the goal position
+		// check if we can reach the next node, in case this was a "jump down" situation
+		if ( m_pathIndex >= m_pathLength - 1 || m_path[m_pathIndex + 1].pos.z - feetHeight > JumpCrouchHeight )
 		{
 			PrintIfWatched( "I fell off!\n" );
-			fell = true;
+			didFall = true;
 		}
 	}
-	if ( !fell && gpGlobals->time - m_areaEnteredTimestamp <= 5.0f )
-		return 0;
+
+	//
+	// This timeout check is needed if the bot somehow slips way off 
+	// of its path and cannot progress, but also moves around
+	// enough that it never becomes "stuck"
+	//
+	if ( !didFall && gpGlobals->time - m_areaEnteredTimestamp <= 5.0f )
+		return PROGRESSING;
+
+	// if we havent made any progress in a long time, give up
 	if ( m_pathIndex >= m_pathLength - 1 )
 		PrintIfWatched( "Giving up trying to get to end of path\n" );
 	else
 		PrintIfWatched( "Giving up trying to get to area #%d\n", m_path[m_pathIndex].area->GetID() );
 	Run();
 	StandUp();
-	m_pathLength = 0;
-	m_ladder = NULL;
-	return 2;
+	DestroyPath();
+	return PATH_FAILURE;
 }
 
-
-void CCSBot::DrawPath()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Draw a portion of our current path for debugging.
+ */
+void CCSBot::DrawPath( void )
 {
 	if ( m_pathLength == 0 )
 		return;
+
 	for ( int i = 1; i < m_pathLength; ++i )
-		UTIL_DrawBeamPoints( m_path[i - 1].position + Vector( 0, 0, 36 ), m_path[i].position + Vector( 0, 0, 36 ), 2, 255, 75, 0 );
+		UTIL_DrawBeamPoints( m_path[i - 1].pos + Vector( 0, 0, 36 ), m_path[i].pos + Vector( 0, 0, 36 ), 2, 255, 75, 0 );
+
 	Vector close;
 	if ( FindOurPositionOnPath( &close, true ) >= 0 )
 	{

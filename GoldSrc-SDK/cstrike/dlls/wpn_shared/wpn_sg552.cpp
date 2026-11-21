@@ -1,3 +1,18 @@
+/***
+*
+*	Copyright (c) 1996-2001, Valve LLC. All rights reserved.
+*
+*	This product contains software technology licensed from Id
+*	Software, Inc. ("Id Technology").  Id Technology (c) 1996 Id Software, Inc.
+*	All Rights Reserved.
+*
+*   Use, distribution, and modification of this source code and/or resulting
+*   object code is restricted to non-commercial enhancements to products from
+*   Valve LLC.  All other use, distribution, or modification is prohibited
+*   without written permission from Valve LLC.
+*
+****/
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
@@ -10,7 +25,7 @@
 
 enum sg552_e
 {
-	SG552_IDLE1,
+	SG552_IDLE1 = 0,
 	SG552_RELOAD,
 	SG552_DRAW,
 	SG552_SHOOT1,
@@ -20,94 +35,105 @@ enum sg552_e
 
 LINK_ENTITY_TO_CLASS( weapon_sg552, CSG552 );
 
-void CSG552::Spawn()
+void CSG552::Spawn( void )
 {
-	Precache();
+	Precache( );
 	m_iId = WEAPON_SG552;
 	SET_MODEL( ENT( pev ), "models/w_sg552.mdl" );
+
 	m_iDefaultAmmo = 30;
 	m_flAccuracy = 0.2f;
 	m_iShotsFired = 0;
-	FallInit();
+
+	FallInit();// get ready to fall down.
 }
 
-void CSG552::Precache()
+
+void CSG552::Precache( void )
 {
 	PRECACHE_MODEL( "models/v_sg552.mdl" );
 	PRECACHE_MODEL( "models/w_sg552.mdl" );
+
 	PRECACHE_SOUND( "weapons/sg552-1.wav" );
 	PRECACHE_SOUND( "weapons/sg552-2.wav" );
 	PRECACHE_SOUND( "weapons/sg552_clipout.wav" );
 	PRECACHE_SOUND( "weapons/sg552_clipin.wav" );
 	PRECACHE_SOUND( "weapons/sg552_boltpull.wav" );
-	m_iShell = PRECACHE_MODEL( "models/rshell.mdl" );
+
+	m_iShell = PRECACHE_MODEL( "models/rshell.mdl" );// brass shell
+
 	m_usFireSG552 = PRECACHE_EVENT( 1, "events/sg552.sc" );
 }
 
-int CSG552::GetItemInfo( ItemInfo* info )
+int CSG552::GetItemInfo( ItemInfo *p )
 {
-	info->pszAmmo1 = "556Nato";
-	info->iMaxAmmo1 = 90;
-	info->pszName = STRING( pev->classname );
-	info->pszAmmo2 = NULL;
-	info->iMaxAmmo2 = -1;
-	info->iMaxClip = 30;
-	info->iSlot = 0;
-	info->iPosition = 10;
-	info->iFlags = 0;
-	info->iId = m_iId = WEAPON_SG552;
-	info->iWeight = 25;
+	p->pszName = STRING( pev->classname );
+	p->pszAmmo1 = "556Nato";
+	p->iMaxAmmo1 = 90;
+	p->pszAmmo2 = NULL;
+	p->iMaxAmmo2 = -1;
+	p->iMaxClip = 30;
+	p->iSlot = 0;
+	p->iPosition = 10;
+	p->iFlags = 0;
+	p->iId = m_iId = WEAPON_SG552;
+	p->iWeight = 25;
+
 	return 1;
 }
 
-float CSG552::GetMaxSpeed()
+BOOL CSG552::Deploy( void )
 {
-	return m_pPlayer->m_iFOV == 90 ? 235 : 200;
-}
-
-BOOL CSG552::Deploy()
-{
+	m_flAccuracy = 0.2f;
 	m_iShotsFired = 0;
 	iShellOn = 1;
-	m_flAccuracy = 0.2f;
-	return DefaultDeploy( "models/v_sg552.mdl", "models/p_sg552.mdl", SG552_DRAW, "mp5", UseDecrement() );
+
+	return DefaultDeploy( "models/v_sg552.mdl", "models/p_sg552.mdl", SG552_DRAW, "mp5", UseDecrement() ? 1 : 0 );
 }
 
-void CSG552::SecondaryAttack()
+void CSG552::SecondaryAttack( void )
 {
 	if ( m_pPlayer->m_iFOV == 90 )
 	{
 		m_pPlayer->m_iFOV = 55;
 		m_pPlayer->pev->fov = 55;
 	}
+	else if ( m_pPlayer->m_iFOV == 55 )
+	{
+		m_pPlayer->m_iFOV = 90;
+		m_pPlayer->pev->fov = 90;
+	}
 	else
 	{
 		m_pPlayer->m_iFOV = 90;
 		m_pPlayer->pev->fov = 90;
 	}
+
 	m_flNextSecondaryAttack = 0.3f;
 }
 
-void CSG552::PrimaryAttack()
+void CSG552::PrimaryAttack( void )
 {
-	if ( !( m_pPlayer->pev->flags & FL_ONGROUND ) )
+	if ( !FBitSet( m_pPlayer->pev->flags, FL_ONGROUND ) )
 		SG552Fire( 0.45 * m_flAccuracy + 0.035, 0.0825f, FALSE );
 	else if ( m_pPlayer->pev->velocity.Length2D() > 140 )
 		SG552Fire( 0.075 * m_flAccuracy + 0.035, 0.0825f, FALSE );
+	else if ( m_pPlayer->pev->fov == 90 )
+		SG552Fire( 0.02 * m_flAccuracy, 0.0825f, FALSE );
 	else
-	{
-		float cycleTime = m_pPlayer->pev->fov == 90 ? 0.0825f : 0.135f;
-		SG552Fire( 0.02 * m_flAccuracy, cycleTime, FALSE );
-	}
+		SG552Fire( 0.02 * m_flAccuracy, 0.135f, FALSE );
 }
 
-void CSG552::SG552Fire( float spread, float cycleTime, BOOL useAutoAim )
+
+void CSG552::SG552Fire( float flSpread, float flCycleTime, BOOL fUseAutoAim )
 {
 	m_bDelayFire = true;
-	++m_iShotsFired;
+
+	m_iShotsFired++;
 	m_flAccuracy = ( m_iShotsFired * m_iShotsFired * m_iShotsFired / 220 ) + 0.3;
 	if ( m_flAccuracy > 1 )
 		m_flAccuracy = 1;
+
 	if ( m_iClip <= 0 )
 	{
 		if ( m_fFireOnEmpty )
@@ -115,59 +141,107 @@ void CSG552::SG552Fire( float spread, float cycleTime, BOOL useAutoAim )
 			PlayEmptySound();
 			m_flNextPrimaryAttack = GetNextAttackDelay( 0.2f );
 		}
+
 #ifndef CLIENT_DLL
 		if ( TheBots )
+		{
 			TheBots->OnEvent( EVENT_WEAPON_FIRED_ON_EMPTY, m_pPlayer, NULL );
+		}
 #endif
+
 		return;
 	}
-	--m_iClip;
+
+	m_iClip--;
+
 	m_pPlayer->pev->effects |= EF_MUZZLEFLASH;
+
+	// player "shoot" animation
 	m_pPlayer->SetAnimation( PLAYER_ATTACK1 );
-	UTIL_MakeVectors( m_pPlayer->pev->v_angle + m_pPlayer->pev->punchangle );
+
+	// non-silenced
 	m_pPlayer->m_iWeaponVolume = NORMAL_GUN_VOLUME;
 	m_pPlayer->m_iWeaponFlash = BRIGHT_GUN_FLASH;
-	Vector direction = gpGlobals->v_forward;
-	Vector source = m_pPlayer->GetGunPosition();
-	direction = m_pPlayer->FireBullets3( source, direction, spread, 8192, 2,
-		BULLET_PLAYER_556MM, 33, 0.955f, m_pPlayer->pev, false, m_pPlayer->random_seed );
-	PLAYBACK_EVENT_FULL( FEV_NOTHOST, m_pPlayer->edict(), m_usFireSG552, 0,
-		(float*)&g_vecZero, (float*)&g_vecZero, direction.x, direction.y, (int)( m_pPlayer->pev->punchangle.x * 100 ),
-		(int)( m_pPlayer->pev->punchangle.y * 100 ), 5, 0 );
-	m_flNextPrimaryAttack = m_flNextSecondaryAttack = GetNextAttackDelay( cycleTime );
-	if ( m_iClip == 0 && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0 )
-		m_pPlayer->SetSuitUpdate( "!HEV_AMO0", 0, 0 );
+
+	int flag;
+#if defined( CLIENT_WEAPONS )
+	flag = FEV_NOTHOST;
+#else
+	flag = 0;
+#endif
+
+	UTIL_MakeVectors( m_pPlayer->pev->v_angle + m_pPlayer->pev->punchangle );
+	Vector vecAiming;
+	vecAiming = gpGlobals->v_forward;
+	Vector vecSrc = m_pPlayer->GetGunPosition( );
+
+	Vector vecDir;
+	vecDir = m_pPlayer->FireBullets3( vecSrc, vecAiming, flSpread, 8192, 2, BULLET_PLAYER_556MM, 33, 0.955f, m_pPlayer->pev, false, m_pPlayer->random_seed );
+
+	PLAYBACK_EVENT_FULL( flag, m_pPlayer->edict(), m_usFireSG552,
+		0, (float *)&g_vecZero, (float *)&g_vecZero,
+		vecDir.x,
+		vecDir.y,
+		(int)( m_pPlayer->pev->punchangle.x * 100 ), (int)( m_pPlayer->pev->punchangle.y * 100 ),
+		5, 0 );
+
+	m_flNextPrimaryAttack = m_flNextSecondaryAttack = GetNextAttackDelay( flCycleTime );
+
+	if ( !m_iClip && m_pPlayer->m_rgAmmo[m_iPrimaryAmmoType] <= 0 )
+		// HEV suit - indicate out of ammo condition
+		m_pPlayer->SetSuitUpdate( "!HEV_AMO0", FALSE, 0 );
+
 	m_flTimeWeaponIdle = 2;
-	if ( !( m_pPlayer->pev->velocity.Length2D() <= 0 ) )
+
+	if ( m_pPlayer->pev->velocity.Length2D() > 0 )
 		KickBack( 1, 0.45f, 0.28f, 0.04f, 4.25f, 2.5f, 7 );
-	else if ( !( m_pPlayer->pev->flags & FL_ONGROUND ) )
+	else if ( !FBitSet( m_pPlayer->pev->flags, FL_ONGROUND ) )
 		KickBack( 1.25f, 0.45f, 0.22f, 0.18f, 6, 4, 5 );
-	else if ( m_pPlayer->pev->flags & FL_DUCKING )
+	else if ( FBitSet( m_pPlayer->pev->flags, FL_DUCKING ) )
 		KickBack( 0.6f, 0.35f, 0.2f, 0.0125f, 3.7f, 2, 10 );
 	else
 		KickBack( 0.625f, 0.375f, 0.25f, 0.0125f, 4, 2.25f, 9 );
 }
 
-void CSG552::Reload()
+
+void CSG552::Reload( void )
 {
-	if ( m_pPlayer->ammo_556nato > 0 && DefaultReload( 30, SG552_RELOAD, 3 ) )
+	if ( m_pPlayer->ammo_556nato <= 0 )
+		return;
+
+	int iResult = DefaultReload( 30, SG552_RELOAD, 3 );
+
+	if ( iResult )
 	{
 		if ( m_pPlayer->pev->fov != 90 )
 			SecondaryAttack();
 		m_pPlayer->SetAnimation( PLAYER_RELOAD );
+
 		m_flAccuracy = 0.2f;
 		m_iShotsFired = 0;
 		m_bDelayFire = false;
 	}
 }
 
-void CSG552::WeaponIdle()
+void CSG552::WeaponIdle( void )
 {
-	ResetEmptySound();
+	ResetEmptySound( );
+
 	m_pPlayer->GetAutoaimVector( AUTOAIM_10DEGREES );
-	if ( m_flTimeWeaponIdle <= 0 )
-	{
-		m_flTimeWeaponIdle = 20;
-		SendWeaponAnim( SG552_IDLE1, UseDecrement() );
-	}
+
+	if ( m_flTimeWeaponIdle > 0 )
+		return;
+
+	m_flTimeWeaponIdle = 20;
+
+	SendWeaponAnim( SG552_IDLE1, UseDecrement() ? 1 : 0 );
+}
+
+
+float CSG552::GetMaxSpeed( void )
+{
+	if ( m_pPlayer->m_iFOV == 90 )
+		return 235;
+	else
+		return 200; // zoomed in.
 }

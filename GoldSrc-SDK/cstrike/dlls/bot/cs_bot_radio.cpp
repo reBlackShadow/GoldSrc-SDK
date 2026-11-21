@@ -1,3 +1,12 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose: 
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #pragma warning( push )
 #pragma warning( disable: 4100 )
 #include "cs_bot.h"
@@ -6,6 +15,7 @@
 
 extern int gmsgBotVoice;
 
+//--------------------------------------------------------------------------------------------------------------
 void CCSBot::StartVoiceFeedback( float duration )
 {
 	m_voiceStartTime = gpGlobals->time;
@@ -20,6 +30,7 @@ void CCSBot::StartVoiceFeedback( float duration )
 	}
 }
 
+//--------------------------------------------------------------------------------------------------------------
 void CCSBot::EndVoiceFeedback( bool force )
 {
 	if ( force || m_voiceEndTime != 0 )
@@ -32,189 +43,301 @@ void CCSBot::EndVoiceFeedback( bool force )
 	}
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Send a radio message
+ */
 void CCSBot::SendRadioMessage( GameEventType event )
 {
-	if ( (unsigned int)(event - EVENT_RADIO_COVER_ME) > EVENT_RADIO_ENEMY_DOWN - EVENT_RADIO_COVER_ME )
+	// make sure this is a radio event
+	if ( event <= EVENT_START_RADIO_1 || event >= EVENT_END_RADIO )
 		return;
+
 	PrintIfWatched( "%3.1f: SendRadioMessage( %s )\n", gpGlobals->time, GameEventName[event] );
+
+	// note the time the message was sent
 	TheCSBots()->SetRadioMessageTimestamp( event, m_iTeam );
-	m_lastSentRadioTimestamp = gpGlobals->time;
-	char selection[2];
-	selection[1] = '\0';
-	if ( (unsigned int)(event - EVENT_RADIO_COVER_ME) <= 5 )
+
+	m_lastRadioSentTimestamp = gpGlobals->time;
+
+	char slot[2];
+	slot[1] = '\000';
+
+	if ( event > EVENT_START_RADIO_1 && event < EVENT_START_RADIO_2 )
 	{
-		selection[0] = char( '1' + event - EVENT_RADIO_COVER_ME );
+		slot[0] = char( '1' + event - EVENT_RADIO_COVER_ME );
 		ClientCommand( "radio1" );
 	}
-	else if ( (unsigned int)(event - EVENT_RADIO_GO_GO_GO) <= 5 )
+	else if ( event > EVENT_START_RADIO_2 && event < EVENT_START_RADIO_3 )
 	{
-		selection[0] = char( '1' + event - EVENT_RADIO_GO_GO_GO );
+		slot[0] = char( '1' + event - EVENT_RADIO_GO_GO_GO );
 		ClientCommand( "radio2" );
 	}
 	else
 	{
-		selection[0] = char( '1' + event - EVENT_RADIO_AFFIRMATIVE );
+		slot[0] = char( '1' + event - EVENT_RADIO_AFFIRMATIVE );
 		ClientCommand( "radio3" );
 	}
-	ClientCommand( "menuselect", selection );
+	ClientCommand( "menuselect", slot );
 	ClientCommand( "menuselect", "10" );
 }
 
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Returns true if the radio message is an order to do something
+ * NOTE: "Report in" is not considered a "command" because it doesnt ask the bot to go somewhere, or change its mind
+ */
 bool CCSBot::IsRadioCommand( GameEventType event ) const
 {
-	switch ( event )
-	{
-	case EVENT_RADIO_REPORT_IN_TEAM:
-	case EVENT_RADIO_AFFIRMATIVE:
-	case EVENT_RADIO_ENEMY_SPOTTED:
-	case EVENT_RADIO_SECTOR_CLEAR:
-	case EVENT_RADIO_REPORTING_IN:
-	case EVENT_RADIO_NEGATIVE:
-	case EVENT_RADIO_ENEMY_DOWN:
+	if ( event == EVENT_RADIO_AFFIRMATIVE ||
+		event == EVENT_RADIO_NEGATIVE ||
+		event == EVENT_RADIO_ENEMY_SPOTTED ||
+		event == EVENT_RADIO_SECTOR_CLEAR ||
+		event == EVENT_RADIO_REPORTING_IN ||
+		event == EVENT_RADIO_REPORT_IN_TEAM ||
+		event == EVENT_RADIO_ENEMY_DOWN )
 		return false;
-	default:
-		return true;
-	}
-}
 
-bool CCSBot::RespondToHelpRequest( CBasePlayer *player, Place place, float range )
-{
-	if ( IsRogue() || IsBusy() )
-		return false;
-	if ( range > 0 )
-	{
-		PathCost cost( this, SAFEST_ROUTE );
-		CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &player->pev->origin );
-		float distance = NavAreaTravelDistance( m_lastKnownArea, area, cost );
-		if ( distance < 0 || distance > range )
-			return false;
-	}
-	if ( place )
-	{
-		if ( place == GetPlace() )
-			return true;
-		const Vector *position = GetRandomSpotAtPlace( place );
-		MoveTo( position ? position : &player->pev->origin, FASTEST_ROUTE );
-	}
-	else
-	{
-		if ( (player->pev->origin - pev->origin).LengthSquared() < 750 * 750 )
-			return true;
-		MoveTo( &player->pev->origin, FASTEST_ROUTE );
-	}
-	BotStatement *statement = new BotStatement( &m_chatter, BOT_STATEMENT_SAY, 3 );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "OnMyWay" ) );
-	m_chatter.AddStatement( statement, false );
 	return true;
 }
 
-void CCSBot::RespondToRadioCommands()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Decide if we should move to help the player, return true if we will
+ */
+bool CCSBot::RespondToHelpRequest( CBasePlayer *them, Place place, float maxRange )
 {
-	CBaseEntity *senderEntity = m_radioSender;
-	if ( senderEntity && senderEntity->IsPlayer() && ((CBasePlayer *)senderEntity)->IsBot() )
+	if ( IsRogue() )
+		return false;
+
+	// if we're busy, ignore
+	if ( IsBusy() )
+		return false;
+
+	// if we are too far away, ignore
+	if ( maxRange > 0.0f )
 	{
-		m_lastRadioCommand = EVENT_INVALID;
-		return;
+		// compute actual travel distance
+		PathCost cost( this );
+		float travelDistance = NavAreaTravelDistance( m_lastKnownArea, TheNavAreaGrid.GetNearestNavArea( &them->pev->origin ), cost );
+		if ( travelDistance < 0.0f )
+			return false;
+
+		if ( travelDistance > maxRange )
+			return false;
 	}
+
+	if ( place == UNDEFINED_PLACE )
+	{
+		// if we have no "place" identifier, go directly to them
+
+		// if we are already there, ignore
+		float rangeSq = (them->pev->origin - pev->origin).LengthSquared();
+		const float close = 750.0f * 750.0f;
+		if ( rangeSq < close )
+			return true;
+
+		MoveTo( &them->pev->origin, FASTEST_ROUTE );
+	}
+	else
+	{
+		// if we are already there, ignore
+		if ( GetPlace() == place )
+			return true;
+
+		// go to where help is needed
+		const Vector *pos = GetRandomSpotAtPlace( place );
+		if ( pos )
+		{
+			MoveTo( pos, FASTEST_ROUTE );
+		}
+		else
+		{
+			MoveTo( &them->pev->origin, FASTEST_ROUTE );
+		}
+	}
+
+	// acknowledge
+	GetChatter()->Say( "OnMyWay" );
+
+	return true;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Respond to radio commands from HUMAN players
+ */
+void CCSBot::RespondToRadioCommands( void )
+{
+	// bots use the chatter system to respond to each other
+	if ( m_radioSubject != NULL && m_radioSubject->IsPlayer() )
+	{
+		CBasePlayer *player = (CBasePlayer *)(CBaseEntity *)m_radioSubject;
+		if ( player->IsBot() )
+		{
+			m_lastRadioCommand = EVENT_INVALID;
+			return;
+		}
+	}
+
 	if ( m_lastRadioCommand == EVENT_INVALID )
 		return;
-	m_chatter.ResetRadioSilenceDuration();
-	if ( m_lastRadioCommand != EVENT_RADIO_REPORT_IN_TEAM && IsBusy() )
+
+	// a human player has issued a radio command
+	GetChatter()->ResetRadioSilenceDuration();
+
+	// if we are doing something important, ignore the radio
+	// unless it is a "report in" request - we can do that while we continue to do other things
+	/// @todo Create "uninterruptable" flag
+	if ( m_lastRadioCommand != EVENT_RADIO_REPORT_IN_TEAM )
 	{
-		m_lastRadioCommand = EVENT_INVALID;
-		return;
+		if ( IsBusy() )
+		{
+			// consume command
+			m_lastRadioCommand = EVENT_INVALID;
+			return;
+		}
 	}
-	float delay = GetProfile()->GetReactionTime() * 2 + 1;
+
+	// wait for reaction time before responding
+	// delay needs to be long enough for the radio message we're responding to to finish
+	float respondTime = 1.0f + 2.0f * GetProfile()->GetReactionTime();
 	if ( IsRogue() )
-		delay += 2;
-	if ( delay > gpGlobals->time - m_radioCommandTimestamp )
+		respondTime += 2.0f;
+
+	if ( gpGlobals->time - m_lastRadioRecievedTimestamp < respondTime )
 		return;
+
+	// rogues won't follow commands, unless already following the player
 	if ( !m_isFollowing && IsRogue() )
 	{
 		if ( IsRadioCommand( m_lastRadioCommand ) )
-			m_chatter.Negative();
+		{
+			GetChatter()->Negative();
+		}
+
+		// consume command
 		m_lastRadioCommand = EVENT_INVALID;
 		return;
 	}
-	CBasePlayer *sender = (CBasePlayer *)(CBaseEntity *)m_radioSender;
-	if ( !sender )
+
+	CBasePlayer *player = (CBasePlayer *)(CBaseEntity *)m_radioSubject;
+	if ( player == NULL )
 		return;
-	bool affirmative = false;
+
+	// respond to command
+	bool canDo = false;
+	const float inhibitAutoFollowDuration = 60.0f;
 	switch ( m_lastRadioCommand )
 	{
-	case EVENT_RADIO_COVER_ME:
-	case EVENT_RADIO_REGROUP_TEAM:
-	case EVENT_RADIO_FOLLOW_ME:
-	case EVENT_RADIO_STICK_TOGETHER_TEAM:
-		if ( !m_isFollowing )
+		case EVENT_RADIO_REPORT_IN_TEAM:
 		{
-			Follow( sender );
-			sender->m_allowAutoFollowTime = 0;
-			affirmative = true;
+			GetChatter()->ReportingIn();
+			break;
 		}
-		break;
-	case EVENT_RADIO_HOLD_THIS_POSITION:
-		m_task = TASK_HOLD_POSITION;
-		m_taskEntity = NULL;
-		StopFollowing();
-		sender->m_allowAutoFollowTime = gpGlobals->time + 60;
-		Hide( TheNavAreaGrid.GetNearestNavArea( &m_radioPosition ), -1, 750, false );
-		affirmative = true;
-		break;
-	case EVENT_RADIO_TAKING_FIRE:
-	case EVENT_RADIO_ENEMY_SPOTTED:
-	case EVENT_RADIO_NEED_BACKUP:
-		if ( !m_isFollowing )
+
+		case EVENT_RADIO_FOLLOW_ME:
+		case EVENT_RADIO_COVER_ME:
+		case EVENT_RADIO_STICK_TOGETHER_TEAM:
+		case EVENT_RADIO_REGROUP_TEAM:
 		{
-			Follow( sender );
-			BotStatement *statement = new BotStatement( &m_chatter, BOT_STATEMENT_SAY, 3 );
-			statement->AppendPhrase( TheBotPhrases->GetPhrase( "OnMyWay" ) );
-			m_chatter.AddStatement( statement, false );
-			sender->m_allowAutoFollowTime = 0;
-		}
-		break;
-	case EVENT_RADIO_GO_GO_GO:
-	case EVENT_RADIO_STORM_THE_FRONT:
-		StopFollowing();
-		Hunt();
-		sender->m_allowAutoFollowTime = gpGlobals->time + 60;
-		affirmative = true;
-		break;
-	case EVENT_RADIO_TEAM_FALL_BACK:
-		affirmative = TryToRetreat();
-		break;
-	case EVENT_RADIO_REPORT_IN_TEAM:
-		m_chatter.ReportingIn();
-		break;
-	case EVENT_RADIO_SECTOR_CLEAR:
-		if ( TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB && m_iTeam == CT && TheCSBots()->IsBombPlanted() )
-		{
-			const CCSBotManager::Zone *zone = TheCSBots()->GetClosestZone( &sender->pev->origin );
-			if ( zone )
+			if ( !m_isFollowing )
 			{
-				m_gameState.ClearBombsite( zone->m_index );
-				if ( m_task == TASK_FIND_TICKING_BOMB )
-					Idle();
-				affirmative = true;
+				Follow( player );
+				player->m_allowAutoFollowTime = 0;
+				canDo = true;
 			}
+			break;
 		}
-		break;
-	case EVENT_RADIO_GET_OUT_OF_THERE:
-		if ( TheCSBots()->IsBombPlanted() )
+
+		case EVENT_RADIO_ENEMY_SPOTTED:
+		case EVENT_RADIO_NEED_BACKUP:
+		case EVENT_RADIO_TAKING_FIRE:
+			if ( !m_isFollowing )
+			{
+				Follow( player );
+				GetChatter()->Say( "OnMyWay" );
+				player->m_allowAutoFollowTime = 0;
+			}
+			break;
+
+		case EVENT_RADIO_TEAM_FALL_BACK:
 		{
-			EscapeFromBomb();
-			sender->m_allowAutoFollowTime = gpGlobals->time + 60;
-			affirmative = true;
+			if ( TryToRetreat() )
+				canDo = true;
+			break;
 		}
-		break;
-	default:
-		return;
+
+		case EVENT_RADIO_HOLD_THIS_POSITION:
+		{
+			// find the leader's area 
+			SetTask( HOLD_POSITION );
+			StopFollowing();
+			player->m_allowAutoFollowTime = gpGlobals->time + inhibitAutoFollowDuration;
+			Hide( TheNavAreaGrid.GetNearestNavArea( &m_radioPosition ), -1, 750, false );
+			canDo = true;
+			break;
+		}
+
+		case EVENT_RADIO_GO_GO_GO:
+		case EVENT_RADIO_STORM_THE_FRONT:
+			StopFollowing();
+			Hunt();
+			canDo = true;
+			player->m_allowAutoFollowTime = gpGlobals->time + inhibitAutoFollowDuration;
+			break;
+
+		case EVENT_RADIO_GET_OUT_OF_THERE:
+			if ( TheCSBots()->IsBombPlanted() )
+			{
+				EscapeFromBomb();
+				player->m_allowAutoFollowTime = gpGlobals->time + inhibitAutoFollowDuration;
+				canDo = true;
+			}
+			break;
+
+		case EVENT_RADIO_SECTOR_CLEAR:
+		{
+			// if this is a defusal scenario, and the bomb is planted, 
+			// and a human player cleared a bombsite, check it off our list too
+			if ( TheCSBots()->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB )
+			{
+				if ( m_iTeam == CT && TheCSBots()->IsBombPlanted() )
+				{
+					const CCSBotManager::Zone *zone = TheCSBots()->GetClosestZone( &player->pev->origin );
+
+					if ( zone )
+					{
+						GetGameState()->ClearBombsite( zone->m_index );
+
+						// if we are huting for the planted bomb, re-select bombsite
+						if ( GetTask() == FIND_TICKING_BOMB )
+							Idle();
+
+						canDo = true;
+					}
+				}
+			}
+			break;
+		}
+
+		default:
+			// ignore all other radio commands for now
+			return;
 	}
-	if ( affirmative )
+
+	if ( canDo )
 	{
-		m_chatter.Affirmative();
+		// affirmative
+		GetChatter()->Affirmative();
+
+		// if we agreed to follow a new command, put away our grenade
 		if ( IsRadioCommand( m_lastRadioCommand ) && IsUsingGrenade() )
+		{
 			EquipBestWeapon( false );
+		}
 	}
+
+	// consume command
 	m_lastRadioCommand = EVENT_INVALID;
 }

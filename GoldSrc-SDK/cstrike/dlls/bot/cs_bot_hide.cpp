@@ -1,3 +1,12 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose:
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
@@ -5,301 +14,450 @@
 #include "cs_bot_manager.h"
 #include "hostage.h"
 
-void HideState::OnEnter( CCSBot* bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Begin moving to a nearby hidey-hole.
+ * NOTE: Do not forget this state may include a very long "move-to" time to get to our hidey spot!
+ */
+void HideState::OnEnter( CCSBot *me )
 {
-	m_atSpot = false;
+	m_isAtSpot = false;
+
+	// if duration is "infinite", set it to a reasonably long time to prevent infinite camping
 	if ( m_duration < 0.0f )
+	{
 		m_duration = RANDOM_FLOAT( 30.0f, 60.0f );
+	}
+
+	// decide whether to "ambush" or not - never set to false so as not to override external setting
 	if ( RANDOM_FLOAT( 0.0f, 100.0f ) < 50.0f )
-		m_holdPosition = true;
-	m_holdTime = m_holdPosition ? RANDOM_FLOAT( 3.0f, 10.0f ) : 0.0f;
+	{
+		m_isHoldingPosition = true;
+	}
+
+	// if we are holding position, decide for how long
+	if ( m_isHoldingPosition )
+	{
+		m_holdPositionTime = RANDOM_FLOAT( 3.0f, 10.0f );
+	}
+	else
+	{
+		m_holdPositionTime = 0.0f;
+	}
+
 	m_heardEnemy = false;
-	m_holdTimestamp = 0.0f;
-	m_spotRetries = 0;
-	if ( bot->m_isFollowing )
-		m_leaderPosition = bot->m_leader->pev->origin;
+	m_firstHeardEnemyTime = 0.0f;
+	m_retry = 0;
+
+	if ( me->m_isFollowing )
+	{
+		m_leaderAnchorPos = ((CBaseEntity *)me->m_leader)->pev->origin;
+	}
 }
 
-void HideState::OnExit( CCSBot* bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Move to a nearby hidey-hole.
+ * NOTE: Do not forget this state may include a very long "move-to" time to get to our hidey spot!
+ */
+void HideState::OnUpdate( CCSBot *me )
 {
-	m_holdPosition = false;
-	bot->StandUp();
-	bot->ResetStuckMonitor();
-	bot->m_lookAtState = 0;
-	bot->m_lookAtDescription = NULL;
-	bot->m_approachPointCount = 0;
-	if ( bot->HasShield() && bot->HasShield() && bot->m_bShieldDrawn )
-		bot->SecondaryAttack();
-}
+	CCSBotManager *manager = TheCSBots();
 
-void HideState::OnUpdate( CCSBot* bot )
-{
-	CCSBotManager* manager = TheCSBots();
-	CBasePlayerWeapon* weapon = (CBasePlayerWeapon*)bot->m_pActiveItem;
-	bool reloading = weapon && ( weapon->m_fInReload || weapon->m_fInSpecialReload );
+	// wait until finished reloading to leave hide state
+	CBasePlayerWeapon *weapon = (CBasePlayerWeapon *)me->m_pActiveItem;
+	bool reloading = weapon && (weapon->m_fInReload || weapon->m_fInSpecialReload);
 	if ( !reloading )
 	{
-		if ( gpGlobals->time - bot->m_stateTimestamp > m_duration )
+		// check if duration has expired
+		if ( gpGlobals->time - me->m_stateTimestamp > m_duration )
 		{
-			if ( bot->m_task == CCSBot::TASK_GUARD_LOOSE_BOMB )
+			if ( me->m_task == CCSBot::GUARD_LOOSE_BOMB )
 			{
-				bot->Hide( manager->GetLooseBombArea(), -1.0f, 750.0f, false );
+				// if we're guarding the loose bomb, continue to guard it but pick a new spot
+				me->Hide( manager->GetLooseBombArea(), -1.0f, 750.0f, false );
 				return;
 			}
-			if ( bot->m_task == CCSBot::TASK_FETCH_BOMB )
+			else if ( me->m_task == CCSBot::GUARD_BOMB_ZONE )
 			{
-				const CCSBotManager::Zone* zone = manager->GetClosestZone( &bot->pev->origin );
+				// if we're guarding a bombsite, continue to guard it but pick a new spot
+				const CCSBotManager::Zone *zone = manager->GetClosestZone( &me->pev->origin );
 				if ( zone )
 				{
-					CNavArea* area = manager->GetRandomAreaInZone( zone );
+					CNavArea *area = manager->GetRandomAreaInZone( zone );
 					if ( area )
 					{
-						bot->Hide( area, -1.0f, 750.0f, false );
+						me->Hide( area, -1.0f, 750.0f, false );
 						return;
 					}
 				}
 			}
-			else if ( bot->m_task == CCSBot::TASK_GUARD_HOSTAGE_RESCUE_ZONE && bot->GuardRandomZone( 500.0f ) )
+			else if ( me->m_task == CCSBot::GUARD_HOSTAGE_RESCUE_ZONE )
 			{
-				bot->m_task = CCSBot::TASK_GUARD_HOSTAGE_RESCUE_ZONE;
-				bot->m_taskEntity = NULL;
-				bot->PrintIfWatched( "Continuing to guard hostage rescue zones\n" );
-				bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-				bot->GetChatter()->GuardingHostageEscapeZone( true );
-				return;
+				// if we're guarding a rescue zone, continue to guard this or another rescue zone
+				if ( me->GuardRandomZone( 500.0f ) )
+				{
+					me->SetTask( CCSBot::GUARD_HOSTAGE_RESCUE_ZONE );
+					me->PrintIfWatched( "Continuing to guard hostage rescue zones\n" );
+					me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+					me->GetChatter()->GuardingHostageEscapeZone( true );
+					return;
+				}
 			}
-			bot->Idle();
+
+			me->Idle();
 			return;
 		}
-		if ( bot->m_isFollowing )
+
+		// if we are momentarily hiding while following someone, check to see if he has moved on
+		if ( me->m_isFollowing )
 		{
-			CBasePlayer* leader = (CBasePlayer*)(CBaseEntity*)bot->m_leader;
-			if ( leader->pev->velocity.LengthSquared() > 40000.0f
-				|| ( m_leaderPosition - leader->pev->origin ).LengthSquared() > 62500.0f )
+			CBasePlayer *leader = (CBasePlayer *)(CBaseEntity *)me->m_leader;
+
+			float runThreshold = 200.0f;
+			if ( leader->pev->velocity.IsLengthGreaterThan( runThreshold ) )
 			{
-				bot->Follow( leader );
+				// leader is running, stay with him
+				me->Follow( leader );
+				return;
+			}
+
+			// if leader has moved, stay with him
+			const float followRange = 250.0f;
+			if ( (m_leaderAnchorPos - leader->pev->origin).IsLengthGreaterThan( followRange ) )
+			{
+				me->Follow( leader );
 				return;
 			}
 		}
+
+		//
+		// Scenario logic
+		//
 		if ( manager->GetScenario() == CCSBotManager::SCENARIO_DEFUSE_BOMB )
 		{
-			if ( bot->m_iTeam == CT )
+			if ( me->m_iTeam == CT )
 			{
-				if ( bot->m_task == CCSBot::TASK_HOLD_POSITION )
+				// if we are just holding position (due to a radio order) and the bomb has just planted, go defuse it
+				if ( me->m_task == CCSBot::HOLD_POSITION &&
+					manager->IsBombPlanted() &&
+					manager->m_bombPlantTimestamp > me->m_stateTimestamp )
 				{
-					if ( manager->IsBombPlanted() && manager->m_bombPlantTimestamp > bot->m_stateTimestamp )
-					{
-						bot->Idle();
-						return;
-					}
+					me->Idle();
+					return;
 				}
-				else if ( bot->m_task == CCSBot::TASK_GUARD_BOMB_DEFUSER )
+
+				// if we are guarding the defuser and he dies/gives up, stop hiding (to choose another defuser)
+				if ( me->m_task == CCSBot::GUARD_BOMB_DEFUSER && !manager->GetBombDefuser() )
 				{
-					if ( !manager->GetBombDefuser() )
-					{
-						bot->Idle();
-						return;
-					}
+					me->Idle();
+					return;
 				}
-				else
+
+				// if we are guarding the loose bomb and it is picked up, stop hiding
+				if ( me->m_task == CCSBot::GUARD_LOOSE_BOMB && !manager->GetLooseBomb() )
 				{
-					if ( bot->m_task == CCSBot::TASK_GUARD_LOOSE_BOMB && !manager->GetLooseBomb() )
-					{
-						bot->GetChatter()->TheyPickedUpTheBomb();
-						bot->Idle();
-						return;
-					}
-					if ( bot->m_task == CCSBot::TASK_FETCH_BOMB && bot->m_gameState.IsLooseBombLocationKnown() )
-					{
-						bot->Idle();
-						return;
-					}
+					me->GetChatter()->TheyPickedUpTheBomb();
+					me->Idle();
+					return;
 				}
-				if ( bot->IsDoingScenario() && bot->m_task == CCSBot::TASK_FETCH_BOMB && manager->IsBombPlanted() )
+
+				// if we are guarding a bombsite and the bomb is dropped and we hear about it, stop guarding
+				if ( me->m_task == CCSBot::GUARD_BOMB_ZONE && me->GetGameState()->IsLooseBombLocationKnown() )
 				{
-					bot->Idle();
+					me->Idle();
+					return;
+				}
+
+				if ( me->IsDoingScenario() && me->m_task == CCSBot::GUARD_BOMB_ZONE && manager->IsBombPlanted() )
+				{
+					me->Idle();
 					return;
 				}
 			}
-			else
+			else	// TERRORIST
 			{
-				CBasePlayer* defuser = manager->GetBombDefuser();
-				if ( defuser && ( defuser->pev->origin - bot->pev->origin ).LengthSquared() < 4000000.0f )
+				// if we are near the ticking bomb and someone starts defusing it, attack!
+				if ( manager->GetBombDefuser() )
 				{
-					if ( bot->CanSeePlantedBomb() )
-						bot->Attack( defuser );
-					else
+					Vector toDefuser = manager->GetBombDefuser()->pev->origin - me->pev->origin;
+
+					const float hearDefuseRange = 2000.0f;
+					if ( toDefuser.IsLengthLessThan( hearDefuseRange ) )
 					{
-						bot->MoveTo( &defuser->pev->origin, FASTEST_ROUTE );
-						bot->InhibitLookAround( 10.0f );
+						// if we are nearby, attack, otherwise move to the bomb (which will cause us to attack when we see defuser)
+						if ( me->CanSeePlantedBomb() )
+						{
+							me->Attack( manager->GetBombDefuser() );
+						}
+						else
+						{
+							me->MoveTo( &manager->GetBombDefuser()->pev->origin, FASTEST_ROUTE );
+							me->InhibitLookAround( 10.0f );
+						}
+
+						return;
 					}
-					return;
 				}
 			}
 		}
 		else if ( manager->GetScenario() == CCSBotManager::SCENARIO_RESCUE_HOSTAGES )
 		{
-			if ( bot->m_task == CCSBot::TASK_GUARD_HOSTAGES )
+			// if we're guarding the hostages and they all die or are taken, do something else
+			if ( me->m_task == CCSBot::GUARD_HOSTAGES )
 			{
-				if ( bot->m_gameState.AreAllHostagesBeingRescued() || bot->m_gameState.AreAllHostagesGone() )
+				if ( me->GetGameState()->AreAllHostagesBeingRescued() || me->GetGameState()->AreAllHostagesGone() )
 				{
-					bot->Idle();
+					me->Idle();
 					return;
 				}
 			}
-			else if ( bot->m_task == CCSBot::TASK_GUARD_HOSTAGE_RESCUE_ZONE )
+			else if ( me->m_task == CCSBot::GUARD_HOSTAGE_RESCUE_ZONE )
 			{
-				CHostage* hostage = bot->m_gameState.GetNearestVisibleFreeHostage();
+				// if we stumble across a hostage, guard it
+				CHostage *hostage = me->GetGameState()->GetNearestVisibleFreeHostage();
 				if ( hostage )
 				{
-					CNavArea* area = TheNavAreaGrid.GetNearestNavArea( &hostage->pev->origin, false );
+					// we see a free hostage, guard it
+					CNavArea *area = TheNavAreaGrid.GetNearestNavArea( &hostage->pev->origin, false );
 					if ( area )
 					{
-						bot->m_task = CCSBot::TASK_GUARD_HOSTAGES;
-						bot->m_taskEntity = NULL;
-						bot->Hide( area, -1.0f, 750.0f, false );
-						bot->PrintIfWatched( "I'm guarding hostages I found\n" );
+						me->SetTask( CCSBot::GUARD_HOSTAGES );
+						me->Hide( area, -1.0f, 750.0f, false );
+						me->PrintIfWatched( "I'm guarding hostages I found\n" );
+						// don't chatter here - he'll tell us when he's in his hiding spot
 						return;
 					}
 				}
 			}
 		}
-		weapon = (CBasePlayerWeapon*)bot->m_pActiveItem;
-		if ( !( bot->IsSniper() && m_atSpot ) && !( weapon && ( weapon->m_fInReload || weapon->m_fInSpecialReload ) )
-			&& bot->GetDisposition() == CCSBot::ENGAGE_AND_INVESTIGATE )
+
+		bool isSettledInSniper = (me->IsSniper() && m_isAtSpot) ? true : false;
+
+		// only investigate noises if we are initiating attacks, and we aren't a "settled in" sniper
+		// dont investigate noises if we are reloading
+		weapon = (CBasePlayerWeapon *)me->m_pActiveItem;
+		if ( !(weapon && (weapon->m_fInReload || weapon->m_fInSpecialReload)) &&
+			!isSettledInSniper &&
+			me->GetDisposition() == CCSBot::ENGAGE_AND_INVESTIGATE )
 		{
-			if ( m_holdPosition && m_heardEnemy && gpGlobals->time - m_holdTimestamp > m_holdTime )
+			// if we are holding position, and have heard the enemy nearby, investigate after our hold time is up
+			if ( m_isHoldingPosition && m_heardEnemy && (gpGlobals->time - m_firstHeardEnemyTime > m_holdPositionTime) )
 			{
-				bot->InvestigateNoise();
+				/// @todo We might need to remember specific location of last enemy noise here
+				me->InvestigateNoise();
 				return;
 			}
-			if ( bot->ShouldInvestigateNoise( NULL ) )
+
+			// investigate nearby enemy noises
+			if ( me->ShouldInvestigateNoise( NULL ) )
 			{
-				if ( !m_atSpot || !m_holdPosition )
+				// if we are holding position, check if enough time has elapsed since we first heard the enemy
+				if ( m_isAtSpot && m_isHoldingPosition )
 				{
-					bot->InvestigateNoise();
+					if ( !m_heardEnemy )
+					{
+						// first time we heard the enemy
+						m_heardEnemy = true;
+						m_firstHeardEnemyTime = gpGlobals->time;
+						me->PrintIfWatched( "Heard enemy, holding position for %f2.1 seconds...\n", m_holdPositionTime );
+					}
+				}
+				else
+				{
+					// not holding position - investigate enemy noise
+					me->InvestigateNoise();
 					return;
 				}
-				if ( !m_heardEnemy )
-				{
-					m_heardEnemy = true;
-					m_holdTimestamp = gpGlobals->time;
-					bot->PrintIfWatched( "Heard enemy, holding position for %f2.1 seconds...\n", m_holdTime );
-				}
 			}
 		}
-	}
-	bot->UpdateLookAround( false );
-	if ( m_atSpot )
+	}	// end reloading check
+
+	// look around
+	me->UpdateLookAround( false );
+
+	// if we are at our hiding spot, crouch and wait
+	if ( m_isAtSpot )
 	{
-		bot->Crouch();
-		if ( bot->HasShield() && ( !bot->HasShield() || !bot->m_bShieldDrawn ) )
-			bot->SecondaryAttack();
-		if ( !bot->m_enemyVisible && gpGlobals->time - bot->m_attackerTimestamp < 1.0f )
+		me->Crouch();
+
+		// if we have a shield, hide behind it
+		if ( me->HasShield() && (!me->HasShield() || !me->m_bShieldDrawn) )
+			me->SecondaryAttack();
+
+		// while sitting at our hiding spot, if we are being attacked but can't see our attacker, move somewhere else
+		const float hurtRecentlyTime = 1.0f;
+		if ( !me->m_isEnemyVisible && gpGlobals->time - me->m_attackedTimestamp < hurtRecentlyTime )
 		{
-			bot->Idle();
+			me->Idle();
 			return;
 		}
-		if ( !bot->IsDoingScenario() && bot->m_iTeam == CT )
+
+		// encourage the human player
+		if ( !me->IsDoingScenario() )
 		{
-			if ( bot->m_task == CCSBot::TASK_FETCH_BOMB && bot->IsAtHidingSpot() && manager->IsBombPlanted() )
+			if ( me->m_iTeam == CT )
 			{
-				int enemies = bot->GetEnemiesRemaining();
-				if ( bot->m_nearbyEnemyCount <= enemies )
-					enemies = bot->m_nearbyEnemyCount;
-				if ( !enemies )
+				if ( me->m_task == CCSBot::GUARD_BOMB_ZONE &&
+					me->IsAtHidingSpot() &&
+					manager->IsBombPlanted() )
 				{
-					if ( manager->GetBombTimeLeft() > 30.0f )
-						bot->GetChatter()->Encourage( "BombsiteSecure", RANDOM_FLOAT( 10.0f, 15.0f ), 3.0f );
-					else if ( manager->GetBombTimeLeft() > 11.0f )
-						bot->GetChatter()->Encourage( "WaitingForHumanToDefuseBomb", RANDOM_FLOAT( 5.0f, 8.0f ), 3.0f );
-					else
-						bot->GetChatter()->Encourage( "WaitingForHumanToDefuseBombPanic", RANDOM_FLOAT( 3.0f, 4.0f ), 3.0f );
+					if ( me->GetNearbyEnemyCount() == 0 )
+					{
+						const float someTime = 30.0f;
+						const float littleTime = 11.0;
+
+						if ( manager->GetBombTimeLeft() > someTime )
+							me->GetChatter()->Encourage( "BombsiteSecure", RANDOM_FLOAT( 10.0f, 15.0f ), 3.0f );
+						else if ( manager->GetBombTimeLeft() > littleTime )
+							me->GetChatter()->Encourage( "WaitingForHumanToDefuseBomb", RANDOM_FLOAT( 5.0f, 8.0f ), 3.0f );
+						else
+							me->GetChatter()->Encourage( "WaitingForHumanToDefuseBombPanic", RANDOM_FLOAT( 3.0f, 4.0f ), 3.0f );
+					}
+				}
+
+				if ( me->m_task == CCSBot::GUARD_HOSTAGES && me->IsAtHidingSpot() )
+				{
+					if ( me->GetNearbyEnemyCount() == 0 )
+					{
+						CHostage *hostage = me->GetGameState()->GetNearestVisibleFreeHostage();
+						if ( hostage )
+						{
+							me->GetChatter()->Encourage( "WaitingForHumanToRescueHostages", RANDOM_FLOAT( 10.0f, 15.0f ), 3.0f );
+						}
+					}
 				}
 			}
-			if ( bot->m_task == CCSBot::TASK_GUARD_HOSTAGES && bot->IsAtHidingSpot() )
+		}
+	}
+	else
+	{
+		// we are moving to our hiding spot
+
+		// if a Player is using this hiding spot, give up
+		float range;
+		CBasePlayer *camper = UTIL_GetClosestPlayer( &m_hidingSpot, &range );
+
+		const float closeRange = 75.0f;
+		if ( camper && camper != me && range < closeRange && me->IsVisible( camper, CHECK_FOV ) )
+		{
+			// player is in our hiding spot
+			me->PrintIfWatched( "Someone's in my hiding spot - picking another...\n" );
+
+			const int maxRetries = 3;
+			if ( m_retry++ >= maxRetries )
 			{
-				int enemies = bot->GetEnemiesRemaining();
-				if ( bot->m_nearbyEnemyCount <= enemies )
-					enemies = bot->m_nearbyEnemyCount;
-				if ( !enemies && bot->m_gameState.GetNearestVisibleFreeHostage() )
-					bot->GetChatter()->Encourage( "WaitingForHumanToRescueHostages", RANDOM_FLOAT( 10.0f, 15.0f ), 3.0f );
+				me->PrintIfWatched( "Can't find a free hiding spot, giving up.\n" );
+				me->Idle();
+				return;
 			}
+
+			// pick another hiding spot near where we were planning on hiding
+			me->Hide( TheNavAreaGrid.GetNavArea( &m_hidingSpot, 120.0f ), -1.0f, 750.0f, false );
+
+			return;
 		}
-		return;
-	}
-	float distance;
-	CBasePlayer* closest = UTIL_GetClosestPlayer( &m_hidingSpot, &distance );
-	if ( closest && bot != closest && distance < 75.0f && bot->IsVisible( closest, true, NULL ) )
-	{
-		bot->PrintIfWatched( "Someone's in my hiding spot - picking another...\n" );
-		if ( m_spotRetries++ <= 2 )
-			bot->Hide( TheNavAreaGrid.GetNavArea( &m_hidingSpot, 120.0f ), -1.0f, 750.0f, false );
-		else
+
+		Vector feet = me->pev->origin;
+		feet.z -= me->IsCrouching() ? 18.0f : 36.0f;
+		range = (m_hidingSpot - feet).Length();
+		if ( range < 200.0f )
+			me->Crouch();
+
+		const float atDist = 20.0f;
+		if ( range < atDist )
 		{
-			bot->PrintIfWatched( "Can't find a free hiding spot, giving up.\n" );
-			bot->Idle();
-		}
-		return;
-	}
-	Vector feet = bot->pev->origin;
-	feet.z -= bot->IsCrouching() ? 18.0f : 36.0f;
-	float range = ( m_hidingSpot - feet ).Length();
-	if ( range < 200.0f )
-		bot->Crouch();
-	if ( range < 20.0f )
-	{
-		m_atSpot = true;
-		bot->ComputeApproachPoints();
-		bot->EquipBestWeapon( true );
-		bot->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
-		if ( bot->m_task == CCSBot::TASK_MOVE_TO_SNIPER_SPOT )
-		{
-			bot->m_task = CCSBot::TASK_SNIPING;
-			bot->m_taskEntity = NULL;
-		}
-		float longest = 0.0f;
-		float bestYaw = 0.0f;
-		for ( float yaw = 0.0f; yaw < 360.0f; yaw += 45.0f )
-		{
-			float sine = BotSIN( yaw );
-			float cosine = BotCOS( yaw );
-			bot->m_eyePosition = bot->pev->origin + bot->pev->view_ofs;
-			Vector end = bot->m_eyePosition + Vector( cosine * 1000.0f, sine * 1000.0f, 0.0f );
-			bot->m_eyePosition = bot->pev->origin + bot->pev->view_ofs;
-			TraceResult trace;
-			UTIL_TraceLine( bot->m_eyePosition, end, ignore_monsters, ignore_glass, bot->edict(), &trace );
-			if ( trace.flFraction > longest )
+			//-------------------------------------
+			// Just reached our hiding spot
+			//
+			m_isAtSpot = true;
+
+			// make sure our approach points are valid, since we'll be watching them
+			me->ComputeApproachPoints();
+
+			// ready our weapon and prepare to attack
+			me->EquipBestWeapon( true );
+			me->SetDisposition( CCSBot::OPPORTUNITY_FIRE );
+
+			// if we are a sniper, update our task
+			if ( me->m_task == CCSBot::MOVE_TO_SNIPER_SPOT )
 			{
-				longest = trace.flFraction;
-				bestYaw = yaw;
+				me->SetTask( CCSBot::SNIPING );
 			}
+
+			// determine which way to look
+			TraceResult result;
+			float outAngle = 0.0f;
+			float outAngleRange = 0.0f;
+			for ( float angle = 0.0f; angle < 360.0f; angle += 45.0f )
+			{
+				float sine = BotSIN( angle );
+				float cosine = BotCOS( angle );
+				me->m_eyePosition = me->pev->origin + me->pev->view_ofs;
+				Vector end = me->m_eyePosition + Vector( cosine * 1000.0f, sine * 1000.0f, 0.0f );
+				me->m_eyePosition = me->pev->origin + me->pev->view_ofs;
+				UTIL_TraceLine( me->m_eyePosition, end, ignore_monsters, ignore_glass, me->edict(), &result );
+
+				if ( result.flFraction > outAngleRange )
+				{
+					outAngle = angle;
+					outAngleRange = result.flFraction;
+				}
+			}
+
+			me->m_lookAheadAngle = outAngle;
 		}
-		bot->m_lookAheadYaw = bestYaw;
-	}
-	if ( bot->UpdatePathMovement( true ) != 0 && !m_atSpot )
-	{
-		bot->PrintIfWatched( "Can't get to my hiding spot - finding another...\n" );
-		const Vector* spot = FindNearbyHidingSpot( bot, &m_hidingSpot, m_searchArea, m_maxRange, bot->IsSniper(), false );
-		if ( spot )
-			m_hidingSpot = *spot;
-		else
+
+		// move to hiding spot
+		if ( me->UpdatePathMovement() != CCSBot::PROGRESSING && !m_isAtSpot )
 		{
-			bot->PrintIfWatched( "No available hiding spots - hiding where I'm at.\n" );
-			m_hidingSpot.x = bot->pev->origin.x;
-			m_hidingSpot.x = bot->pev->origin.y;
-			m_hidingSpot.z = bot->pev->origin.z - ( bot->IsCrouching() ? 18.0f : 36.0f );
-		}
-		CNavArea* area = TheNavAreaGrid.GetNavArea( &m_hidingSpot, 120.0f );
-		if ( !bot->ComputePath( area, &m_hidingSpot, FASTEST_ROUTE ) )
-		{
-			bot->PrintIfWatched( "Can't pathfind to hiding spot\n" );
-			bot->Idle();
+			// we couldn't get to our hiding spot - pick another
+			me->PrintIfWatched( "Can't get to my hiding spot - finding another...\n" );
+
+			// search from hiding spot, since we know it was valid
+			const Vector *pos = FindNearbyHidingSpot( me, &m_hidingSpot, m_searchFromArea, m_range, me->IsSniper(), false );
+			if ( pos == NULL )
+			{
+				// no available hiding spots
+				me->PrintIfWatched( "No available hiding spots - hiding where I'm at.\n" );
+
+				// hide where we are
+				m_hidingSpot.x = me->pev->origin.x;
+				m_hidingSpot.x = me->pev->origin.y;
+				m_hidingSpot.z = me->pev->origin.z - (me->IsCrouching() ? 18.0f : 36.0f);
+			}
+			else
+			{
+				m_hidingSpot = *pos;
+			}
+
+			// build a path to our new hiding spot
+			if ( me->ComputePath( TheNavAreaGrid.GetNavArea( &m_hidingSpot, 120.0f ), &m_hidingSpot, FASTEST_ROUTE ) == false )
+			{
+				me->PrintIfWatched( "Can't pathfind to hiding spot\n" );
+				me->Idle();
+			}
 		}
 	}
 }
 
-const char* HideState::GetName() const
+//--------------------------------------------------------------------------------------------------------------
+void HideState::OnExit( CCSBot *me )
+{
+	m_isHoldingPosition = false;
+
+	me->StandUp();
+	me->ResetStuckMonitor();
+	me->m_lookAtSpotState = 0;
+	me->m_lookAtDesc = NULL;
+	me->m_approachPointCount = 0;
+
+	// if we have a shield, put it away
+	if ( me->HasShield() && me->HasShield() && me->m_bShieldDrawn )
+		me->SecondaryAttack();
+}
+
+const char *HideState::GetName() const
 {
 	return "Hide";
 }

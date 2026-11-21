@@ -1,58 +1,85 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose:
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #pragma warning( push )
 #pragma warning( disable: 4100 )
 #include "cs_bot.h"
 #pragma warning( pop )
 #include "cs_bot_manager.h"
 
-void DefuseBombState::OnEnter( CCSBot *bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Begin defusing the bomb
+ */
+void DefuseBombState::OnEnter( CCSBot *me )
 {
-	bot->Crouch();
-	bot->SetDisposition( CCSBot::SELF_DEFENSE );
-	BotStatement *statement = new BotStatement( bot->GetChatter(), BOT_STATEMENT_SAY, 3 );
-	statement->AppendPhrase( TheBotPhrases->GetPhrase( "DefusingBomb" ) );
-	bot->GetChatter()->AddStatement( statement, false );
+	me->Crouch();
+	me->SetDisposition( CCSBot::SELF_DEFENSE );
+	me->GetChatter()->Say( "DefusingBomb" );
 }
 
-void DefuseBombState::OnUpdate( CCSBot *bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Defuse the bomb
+ */
+void DefuseBombState::OnUpdate( CCSBot *me )
 {
-	const Vector *position = bot->GetGameState()->GetBombPosition();
-	if ( !position )
-		bot->PrintIfWatched( "In Defuse state, but don't know where the bomb is!\n" );
-	else
+	const Vector *bombPos = me->GetGameState()->GetBombPosition();
+
+	if ( bombPos == NULL )
 	{
-		bot->SetLookAt( "Defuse bomb", position, PRIORITY_HIGH, -1, false, 5 );
-		bot->UseEnvironment();
-		if ( gpGlobals->time - bot->m_stateTimestamp > 1 )
-		{
-			CBasePlayer *defuser = TheCSBots()->GetBombDefuser();
-			if ( !defuser )
-			{
-				bot->PrintIfWatched( "Failed to start defuse, giving up\n" );
-				bot->Idle();
-				return;
-			}
-			if ( defuser != bot )
-			{
-				bot->PrintIfWatched( "Someone else started defusing, givin up\n" );
-				bot->Idle();
-				return;
-			}
-		}
-		if ( TheCSBots()->IsBombPlanted() )
-			return;
+		me->PrintIfWatched( "In Defuse state, but don't know where the bomb is!\n" );
+		me->Idle();
+		return;
 	}
-	bot->Idle();
+
+	// look at the bomb
+	me->SetLookAt( "Defuse bomb", bombPos, PRIORITY_HIGH, -1, false, 5 );
+
+	// defuse...
+	me->UseEnvironment();
+
+	if ( gpGlobals->time - me->m_stateTimestamp > 1 )
+	{
+		// if we missed starting the defuse, give up
+		if ( TheCSBots()->GetBombDefuser() == NULL )
+		{
+			me->PrintIfWatched( "Failed to start defuse, giving up\n" );
+			me->Idle();
+			return;
+		}
+		else if ( TheCSBots()->GetBombDefuser() != me )
+		{
+			// if someone else got the defuse, give up
+			me->PrintIfWatched( "Someone else started defusing, givin up\n" );
+			me->Idle();
+			return;
+		}
+	}
+
+	// if bomb has been defused, give up
+	if ( !TheCSBots()->IsBombPlanted() )
+	{
+		me->Idle();
+		return;
+	}
 }
 
-void DefuseBombState::OnExit( CCSBot *bot )
+//--------------------------------------------------------------------------------------------------------------
+void DefuseBombState::OnExit( CCSBot *me )
 {
-	bot->StandUp();
-	bot->ResetStuckMonitor();
-	bot->SetTask( CCSBot::TASK_SEEK_AND_DESTROY );
-	bot->SetTaskEntity( NULL );
-	bot->SetDisposition( CCSBot::ENGAGE_AND_INVESTIGATE );
-	bot->m_lookAtState = 0;
-	bot->m_lookAtDescription = NULL;
+	me->StandUp();
+	me->ResetStuckMonitor();
+	me->SetTask( CCSBot::SEEK_AND_DESTROY );
+	me->SetDisposition( CCSBot::ENGAGE_AND_INVESTIGATE );
+	me->m_lookAtSpotState = 0;
+	me->m_lookAtDesc = NULL;
 }
 
 const char *DefuseBombState::GetName() const

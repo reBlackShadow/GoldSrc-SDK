@@ -281,7 +281,7 @@ public:
 	void CheckMapConditions();
 	virtual void RemoveGuns();
 	virtual void GiveC4();
-	float TimeRemaining();
+	float TimeRemaining() { return m_iRoundTimeSecs - gpGlobals->time + m_fRoundCount; }
 	BOOL TeamFull(int team);
 	BOOL TeamStacked(int newTeam, int currentTeam);
 	bool IsVIPQueueEmpty();
@@ -396,17 +396,17 @@ public:
 	CHalfLifeTraining();
 	void HostageDied();
 	bool PlayerCanBuy(CBasePlayer *pPlayer);
-	BOOL IsMultiplayer();
-	BOOL IsDeathmatch() { return FALSE; }
-	void InitHUD(CBasePlayer *pPlayer) {}
+	BOOL IsMultiplayer() { return FALSE; }
+	BOOL IsDeathmatch();
+	void InitHUD(CBasePlayer *pl);
 	edict_t *GetPlayerSpawnSpot(CBasePlayer *pPlayer);
 	void PlayerSpawn(CBasePlayer *pPlayer);
-	int ItemShouldRespawn(CItem *pItem);
+	BOOL ItemShouldRespawn(CItem *pItem);
 	BOOL FPlayerCanRespawn(CBasePlayer *pPlayer);
 	void PlayerThink(CBasePlayer *pPlayer);
 	void PlayerKilled(CBasePlayer *pVictim, entvars_t *pKiller, entvars_t *pInflictor);
 	void CheckWinConditions();
-	void CheckMapConditions();
+	void CheckMapConditions() {}
 
 	float FillAccountTime;
 	float ServerRestartTime;

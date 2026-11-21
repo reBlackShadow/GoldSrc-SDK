@@ -35,10 +35,10 @@ public:
 	WeaponImageInfo();
 	~WeaponImageInfo();
 	void SetBounds( int left, int top, int wide, int tall );
-	void SetCentered( bool centered );
+	void SetCentered( bool isCentered );
 	void SetScaleAt1024( int weaponScale, int ammoScale );
-	void SetWeapon( const BuyPresetWeapon* weapon, bool isPrimary, bool useCurrentAmmoType );
-	void ApplyTextSettings( vgui2::IScheme* scheme, bool proportional );
+	void SetWeapon( const BuyPresetWeapon* pWeapon, bool isPrimary, bool useCurrentAmmoType );
+	void ApplyTextSettings( vgui2::IScheme* pScheme, bool isProportional );
 	void Paint();
 	void PaintText();
 	void PerformLayout();
@@ -64,8 +64,8 @@ public:
 	ItemImageInfo();
 	~ItemImageInfo();
 	void SetBounds( int left, int top, int wide, int tall );
-	void SetItem( const char* name, int count );
-	void ApplyTextSettings( vgui2::IScheme* scheme, bool proportional );
+	void SetItem( const char* imageFname, int count );
+	void ApplyTextSettings( vgui2::IScheme* pScheme, bool isProportional );
 	void Paint();
 	void PaintText();
 	void PerformLayout();
@@ -84,10 +84,10 @@ private:
 class WeaponLabel : public vgui2::Panel
 {
 public:
-	WeaponLabel( vgui2::Panel* parent, const char* name );
+	WeaponLabel( vgui2::Panel* parent, const char* panelName );
 	~WeaponLabel() override;
-	void SetWeapon( const BuyPresetWeapon* weapon, bool isPrimary, bool showAmmo );
-	void ApplySchemeSettings( vgui2::IScheme* scheme ) override;
+	void SetWeapon( const BuyPresetWeapon* pWeapon, bool isPrimary, bool showAmmo );
+	void ApplySchemeSettings( vgui2::IScheme* pScheme ) override;
 	void PerformLayout() override;
 	void Paint() override;
 
@@ -98,10 +98,10 @@ protected:
 class EquipmentLabel : public vgui2::Panel
 {
 public:
-	EquipmentLabel( vgui2::Panel* parent, const char* name, const char* item );
+	EquipmentLabel( vgui2::Panel* parent, const char* panelName, const char* imageFname );
 	~EquipmentLabel() override;
-	void SetItem( const char* item, int count );
-	void ApplySchemeSettings( vgui2::IScheme* scheme ) override;
+	void SetItem( const char* imageFname, int count );
+	void ApplySchemeSettings( vgui2::IScheme* pScheme ) override;
 	void PerformLayout() override;
 	void Paint() override;
 
@@ -112,14 +112,14 @@ protected:
 class BuyPresetEditPanel : public vgui2::EditablePanel
 {
 public:
-	BuyPresetEditPanel( vgui2::Panel* parent, const char* name, const char* title, int fallbackIndex );
+	BuyPresetEditPanel( vgui2::Panel* parent, const char* panelName, const char* resourceFilename, int fallbackIndex );
 	~BuyPresetEditPanel() override;
-	void SetWeaponSet( const WeaponSet* set, bool isCurrent );
+	void SetWeaponSet( const WeaponSet* pWeaponSet, bool current );
 	virtual void SetText( const wchar_t* text );
-	void ApplySchemeSettings( vgui2::IScheme* scheme ) override;
+	void ApplySchemeSettings( vgui2::IScheme* pScheme ) override;
 	void OnCommand( const char* command ) override;
 	void OnSizeChanged( int wide, int tall ) override;
-	void SetPanelBgColor( Color color );
+	void SetPanelBgColor( Color color ) { if ( m_pBgPanel ) m_pBgPanel->SetBgColor( color ); }
 	void Reset();
 
 protected:

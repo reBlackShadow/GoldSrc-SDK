@@ -32,6 +32,7 @@
 #include "game.h"
 #include "bot/bot.h"
 #include "bot/cs_bot_manager.h"
+#include "bot/cs_bot.h"
 #include "hltv.h"
 
 extern int gEvilImpulse101;
@@ -660,6 +661,7 @@ float CBasePlayerWeapon::GetNextAttackDelay( float delay )
 	return delay;
 }
 
+// GOOSEMAN : Kick the view..
 void CBasePlayerWeapon::KickBack( float up_base, float lateral_base, float up_modifier,
 	float lateral_modifier, float up_max, float lateral_max, int direction_change )
 {
@@ -754,6 +756,7 @@ void CBasePlayerWeapon::HandleInfiniteAmmo()
 	}
 }
 
+// GOOSEMAN : FireRemaining used by Glock18
 void CBasePlayerWeapon::FireRemaining( int& shotsFired, float& shootTime, BOOL bIsGlock )
 {
 	if ( --m_iClip < 0 )
@@ -849,6 +852,7 @@ void CBasePlayerWeapon::ItemPostFrame()
 	else if ( gpGlobals->time > m_flFamasShoot && m_flFamasShoot != 0 )
 		FireRemaining( m_iFamasShotsFired, m_flFamasShoot, FALSE );
 
+	//GOOSEMAN : Return zoom level back to previous zoom level before we fired a shot. This is used only for the AWP.
 	if ( m_flNextPrimaryAttack <= 0 && m_pPlayer->m_bResumeZoom )
 	{
 		m_pPlayer->m_iFOV = m_pPlayer->m_iLastZoom;
@@ -856,6 +860,8 @@ void CBasePlayerWeapon::ItemPostFrame()
 		if ( m_pPlayer->m_iFOV == m_pPlayer->m_iLastZoom )
 			m_pPlayer->m_bResumeZoom = false;
 	}
+
+	//GOOSEMAN : Delayed shell ejection code..
 	if ( m_pPlayer->m_flEjectBrass != 0 && gpGlobals->time >= m_pPlayer->m_flEjectBrass )
 	{
 		m_pPlayer->m_flEjectBrass = 0;
@@ -1360,15 +1366,15 @@ void CWeaponBox::Touch( CBaseEntity* pOther )
 				TheCSBots()->SetLooseBomb( NULL );
 				TheBots->OnEvent( EVENT_BOMB_PICKED_UP, pPlayer, NULL );
 			}
-			if ( (slot == 1 || slot == 2) && pPlayer->m_rgpPlayerItems[slot] )
+			if ( (slot == PRIMARY_WEAPON_SLOT || slot == PISTOL_SLOT) && pPlayer->m_rgpPlayerItems[slot] )
 			{
 				pItem = m_rgpPlayerItems[slot]->m_pNext;
 				bRemove = false;
 				continue;
 			}
-			if ( slot == 4 )
+			if ( slot == GRENADE_SLOT )
 			{
-				CBasePlayerWeapon* pGrenade = (CBasePlayerWeapon*)m_rgpPlayerItems[4];
+				CBasePlayerWeapon* pGrenade = (CBasePlayerWeapon*)m_rgpPlayerItems[GRENADE_SLOT];
 				if ( pGrenade->IsWeapon() )
 				{
 					int limit = 1;
@@ -1383,8 +1389,8 @@ void CWeaponBox::Touch( CBaseEntity* pOther )
 					{
 						pPlayer->GiveNamedItem( name );
 						bEmitSound = true;
-						pItem = m_rgpPlayerItems[4]->m_pNext;
-						m_rgpPlayerItems[4] = pItem;
+						pItem = m_rgpPlayerItems[GRENADE_SLOT]->m_pNext;
+						m_rgpPlayerItems[GRENADE_SLOT] = pItem;
 					}
 					else
 					{
@@ -1399,9 +1405,9 @@ void CWeaponBox::Touch( CBaseEntity* pOther )
 				}
 				continue;
 			}
-			if ( slot == 1 && pPlayer->HasShield() )
+			if ( slot == PRIMARY_WEAPON_SLOT && pPlayer->HasShield() )
 			{
-				pItem = m_rgpPlayerItems[1]->m_pNext;
+				pItem = m_rgpPlayerItems[PRIMARY_WEAPON_SLOT]->m_pNext;
 				bRemove = false;
 				continue;
 			}

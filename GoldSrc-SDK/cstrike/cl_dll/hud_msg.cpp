@@ -28,11 +28,11 @@
 #include "fog.h"
 #include "buy_presets.h"
 #include "../public/game_controls/iviewport.h"
+#include "VGUI/creditsmenu.h"
 #include "hud_iga.h"
 
 void CAM_ToFirstPerson();
 extern "C" void HUD_VoiceStatus( int entity, qboolean talking );
-void ShowCreditsMenu( bool disconnectAfter );
 extern int g_iFreezeTimeOver;
 extern bool g_bUnassigned;
 extern cvar_t* cl_fog_density;

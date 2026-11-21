@@ -14,48 +14,234 @@
 #include <stdio.h>
 #include <string.h>
 
+const int StyleLen = 64;
 class CreditsLabel : public vgui2::Label
 {
 public:
-	CreditsLabel( vgui2::Panel* parent, const char* panelName, const char* text );
-	~CreditsLabel() override;
-	void SetStyle( const char* style );
-	void ApplySchemeSettings( vgui2::IScheme* scheme ) override;
+	CreditsLabel( vgui2::Panel *parent, const char *panelName, const char *text );
+
+	void SetStyle( const char *style );
+	virtual void ApplySchemeSettings( vgui2::IScheme *pScheme );
 
 private:
-	char m_style[64];
+	char m_style[StyleLen];
 };
 
-CreditsLabel::CreditsLabel( vgui2::Panel* parent, const char* panelName, const char* text )
-	: vgui2::Label( parent, panelName, text )
+CreditsLabel::CreditsLabel( vgui2::Panel *parent, const char *panelName, const char *text ) : vgui2::Label( parent, panelName, text )
 {
 	strcpy( m_style, "Normal" );
 }
 
-CreditsLabel::~CreditsLabel()
-{
-}
-
-void CreditsLabel::SetStyle( const char* style )
+void CreditsLabel::SetStyle( const char *style )
 {
 	_snprintf( m_style, sizeof( m_style ), "%s", style );
 }
 
-void CreditsLabel::ApplySchemeSettings( vgui2::IScheme* scheme )
+void CreditsLabel::ApplySchemeSettings( vgui2::IScheme *pScheme )
 {
-	vgui2::Label::ApplySchemeSettings( scheme );
-	char name[128];
-	_snprintf( name, sizeof( name ), "Credits%sFG", m_style );
-	SetFgColor( scheme->GetColor( name, Color( 255, 255, 255, 255 ) ) );
-	_snprintf( name, sizeof( name ), "Credits%sBG", m_style );
-	SetBgColor( scheme->GetColor( name, Color( 0, 0, 0, 0 ) ) );
+	vgui2::Label::ApplySchemeSettings( pScheme );
+
+	const int BufLen = 128;
+	char buf[BufLen];
+
+	_snprintf( buf, sizeof( buf ), "Credits%sFG", m_style );
+	SetFgColor( pScheme->GetColor( buf, Color( 255, 255, 255, 255 ) ) );
+
+	_snprintf( buf, sizeof( buf ), "Credits%sBG", m_style );
+	SetBgColor( pScheme->GetColor( buf, Color( 0, 0, 0, 0 ) ) );
+
 	SetBorder( NULL );
-	_snprintf( name, sizeof( name ), "Credits%s", m_style );
-	SetFont( scheme->GetFont( name, true ) );
+
+	_snprintf( buf, sizeof( buf ), "Credits%s", m_style );
+	SetFont( pScheme->GetFont( buf, true ) );
+
 	SetContentAlignment( vgui2::Label::a_center );
 }
 
-bool CCSCreditsMenu::m_shouldDisconnect;
+CCSCreditsMenu::CCSCreditsMenu( vgui2::Panel *parent ) : vgui2::Frame( parent, "Credits", false, false )
+{
+	if ( g_pCareerUI && g_pCareerUI->IsPlayingMatch() )
+	{
+		SetScheme( "CareerClientScheme" );
+	}
+	else
+	{
+		SetScheme( "ClientScheme" );
+	}
+	SetProportional( true );
+
+	int screenW, screenH;
+	vgui2::surface()->GetScreenSize( screenW, screenH );
+
+	SetSize( screenW, screenH );
+
+	m_panel = new vgui2::Panel( this );
+
+	SetMenuButtonVisible( false );
+	SetMinimizeButtonVisible( false );
+	SetCloseButtonVisible( false );
+	SetTitle( "", false );
+
+	vgui2::Button *pButton = new vgui2::Button( this, "Button", "" );
+	pButton->SetBounds( 0, 0, screenW, screenH );
+	pButton->SetPaintBackgroundEnabled( false );
+	pButton->SetPaintBorderEnabled( false );
+	pButton->MoveToFront();
+	pButton->SetCommand( "Close" );
+	pButton->AddActionSignalTarget( this );
+
+	ReadCreditsFile();
+}
+
+CCSCreditsMenu::~CCSCreditsMenu( void )
+{
+}
+
+void CCSCreditsMenu::ReadCreditsFile( void )
+{
+	FileHandle_t file = vgui2::filesystem()->Open( "credits.txt", "r", NULL );
+	if ( !file )
+		return;
+
+	char line[256];
+	char style[64];
+	int i = 1;
+
+	while ( vgui2::filesystem()->ReadLine( line, 255, file ) )
+	{
+		char labelName[32];
+		sprintf( labelName, "CreditsLine%d", i );
+
+		char *end = line + strlen( line ) - 1;
+		while ( end > line && end && !isprint( *end ) )
+		{
+			*end-- = 0;
+		}
+
+		if ( !strnicmp( line, "@STYLE ", 6 ) && strlen( line ) > 7 )
+		{
+			_snprintf( style, sizeof( style ), "%s", line + 7 );
+			continue;
+		}
+		if ( line[0] == '\n' || line[0] == '\r' )
+		{
+			line[0] = 0;
+		}
+		CreditsLabel *label = new CreditsLabel( m_panel, labelName, line );
+		label->SetStyle( style );
+		label->SetParent( m_panel );
+
+		m_labelVector.push_back( label );
+
+		++i;
+	}
+
+	vgui2::filesystem()->Close( file );
+}
+
+void CCSCreditsMenu::PerformLayout( void )
+{
+	int screenWidth, screenHeight;
+	vgui2::surface()->GetScreenSize( screenWidth, screenHeight );
+
+	int currentHeight = 0;
+
+	LabelVectorIter it = m_labelVector.begin();
+	while ( it != m_labelVector.end() )
+	{
+		vgui2::Label *pLabel = *it;
+
+		pLabel->SizeToContents();
+
+		int labelWidth, labelHeight;
+		pLabel->GetSize( labelWidth, labelHeight );
+
+		currentHeight += 2;
+
+		pLabel->SetPos( screenWidth / 2 - labelWidth / 2, currentHeight );
+
+		currentHeight += labelHeight;
+
+		++it;
+	}
+
+	m_panel->SetSize( screenWidth, currentHeight );
+
+	m_panel->SetVisible( gEngfuncs.GetAbsoluteTime() >= m_startTime );
+}
+
+
+void CCSCreditsMenu::ApplySchemeSettings( vgui2::IScheme *pScheme )
+{
+	vgui2::Frame::ApplySchemeSettings( pScheme );
+
+	SetBgColor( Color( 0, 0, 0, 255 ) );
+}
+
+void CCSCreditsMenu::Activate( void )
+{
+	vgui2::Frame::Activate();
+
+	if ( g_pMusicManager->IsPlayingTrack( TRACKTYPE_CREDITS ) )
+	{
+		return;
+	}
+
+	if ( g_pBaseUI )
+	{
+		g_pBaseUI->HideGameUI();
+	}
+
+	int screenWidth, screenHeight;
+	vgui2::surface()->GetScreenSize( screenWidth, screenHeight );
+
+	m_panelSpeed = 0.1f;
+	m_panelOffscreenStart = 0;
+	m_startTime = (float)( gEngfuncs.GetAbsoluteTime() + 1 );
+	m_panelHideTime = 1;
+
+	g_pMusicManager->StartTrack( TRACKTYPE_CREDITS, true );
+
+	gEngfuncs.pfnClientCmd( "setpause\n" );
+	gViewPortInterface->CloseTutorTextWindow();
+}
+
+void CCSCreditsMenu::OnThink( void )
+{
+	int screenWidth, screenHeight;
+	vgui2::surface()->GetScreenSize( screenWidth, screenHeight );
+
+	float elapsedTime = (float)( gEngfuncs.GetAbsoluteTime() - m_startTime );
+	float elapsedPercent = elapsedTime * m_panelSpeed;
+
+	int panelTop, panelLeft, panelWide, panelTall;
+	m_panel->GetBounds( panelLeft, panelTop, panelWide, panelTall );
+
+	panelTop = screenHeight - (int)( screenHeight * elapsedPercent );
+
+	if ( m_panelOffscreenStart && gEngfuncs.GetAbsoluteTime() > m_panelOffscreenStart + m_panelHideTime )
+	{
+		g_pMusicManager->FadeOutTrack();
+		if ( m_shouldDisconnect )
+		{
+			gEngfuncs.pfnClientCmd( "disconnect\n" );
+			g_pCareerUI->OnMatchEndMenuClose( false );
+		}
+		else
+		{
+			gEngfuncs.pfnClientCmd( "unpause\n" );
+		}
+		Close();
+	}
+
+	if ( panelTop + panelTall < 0 && m_panelOffscreenStart == 0 )
+	{
+		m_panelOffscreenStart = (float)gEngfuncs.GetAbsoluteTime();
+	}
+
+	m_panel->SetPos( panelLeft, panelTop );
+	InvalidateLayout( false, false );
+}
 
 void ShowCreditsMenu( bool disconnectAfter )
 {
@@ -66,157 +252,19 @@ void ShowCreditsMenu( bool disconnectAfter )
 	}
 }
 
-CCSCreditsMenu::CCSCreditsMenu( vgui2::Panel* parent )
-	: vgui2::Frame( parent, "Credits", false, false )
-{
-	if ( g_pCareerUI && g_pCareerUI->IsPlayingMatch() )
-		SetScheme( "CareerClientScheme" );
-	else
-		SetScheme( "ClientScheme" );
-	SetProportional( true );
-	int wide, tall;
-	vgui2::surface()->GetScreenSize( wide, tall );
-	SetSize( wide, tall );
-	m_panel = new vgui2::Panel( this );
-	SetMenuButtonVisible( false );
-	SetMinimizeButtonVisible( false );
-	SetCloseButtonVisible( false );
-	SetTitle( "", false );
-	vgui2::Button* button = new vgui2::Button( this, "Button", "" );
-	button->SetBounds( 0, 0, wide, tall );
-	button->SetPaintBackgroundEnabled( false );
-	button->SetPaintBorderEnabled( false );
-	button->MoveToFront();
-	button->SetCommand( "Close" );
-	button->AddActionSignalTarget( this );
-	ReadCreditsFile();
-}
-
-CCSCreditsMenu::~CCSCreditsMenu()
-{
-}
-
-void CCSCreditsMenu::ReadCreditsFile()
-{
-	FileHandle_t file = vgui2::filesystem()->Open( "credits.txt", "r", NULL );
-	if ( !file )
-		return;
-
-	int lineNumber = 1;
-	char labelName[32];
-	char style[64];
-	char line[256];
-	style[0] = 0;
-	while ( vgui2::filesystem()->ReadLine( line, 255, file ) )
-	{
-		sprintf( labelName, "CreditsLine%d", lineNumber );
-		char* end = line + strlen( line ) - 1;
-		while ( end > line && end )
-		{
-			if ( isprint( *end ) )
-				break;
-			*end-- = 0;
-		}
-		if ( !strnicmp( line, "@STYLE ", 6 ) && strlen( line ) > 7 )
-		{
-			_snprintf( style, sizeof( style ), "%s", line + 7 );
-			style[sizeof( style ) - 1] = 0;
-		}
-		else
-		{
-			if ( line[0] == '\n' || line[0] == '\r' )
-				line[0] = 0;
-			CreditsLabel* label = new CreditsLabel( m_panel, labelName, line );
-			label->SetStyle( style );
-			label->SetParent( m_panel );
-			m_labelVector.push_back( label );
-			++lineNumber;
-		}
-	}
-	vgui2::filesystem()->Close( file );
-}
-
-void CCSCreditsMenu::PerformLayout()
-{
-	int tall = 0;
-	int screenWide, screenTall;
-	vgui2::surface()->GetScreenSize( screenWide, screenTall );
-	for ( std::vector<vgui2::Label*>::iterator i = m_labelVector.begin(); i != m_labelVector.end(); ++i )
-	{
-		vgui2::Label* label = *i;
-		label->SizeToContents();
-		int wide, labelTall;
-		label->GetSize( wide, labelTall );
-		tall += 2;
-		label->SetPos( screenWide / 2 - wide / 2, tall );
-		tall += labelTall;
-	}
-	m_panel->SetSize( screenWide, tall );
-	m_panel->SetVisible( gEngfuncs.GetAbsoluteTime() >= m_startTime );
-}
-
-void CCSCreditsMenu::OnThink()
-{
-	int screenWide, screenTall, left, top, wide, tall;
-	vgui2::surface()->GetScreenSize( screenWide, screenTall );
-	float elapsed = (float)( gEngfuncs.GetAbsoluteTime() - m_startTime );
-	float elapsedPercent = elapsed * m_panelSpeed;
-	m_panel->GetBounds( left, top, wide, tall );
-	elapsedPercent = screenTall * elapsedPercent;
-	top = screenTall - (int)elapsedPercent;
-	float hideAt = m_panelOffscreenStart + m_panelHideTime;
-	if ( m_panelOffscreenStart && gEngfuncs.GetAbsoluteTime() > hideAt )
-	{
-		g_pMusicManager->FadeOutTrack();
-		if ( m_shouldDisconnect )
-		{
-			gEngfuncs.pfnClientCmd( "disconnect\n" );
-			g_pCareerUI->OnMatchEndMenuClose( false );
-		}
-		else
-			gEngfuncs.pfnClientCmd( "unpause\n" );
-		Close();
-	}
-	if ( tall + top < 0 && m_panelOffscreenStart == 0 )
-		m_panelOffscreenStart = (float)gEngfuncs.GetAbsoluteTime();
-	m_panel->SetPos( left, top );
-	InvalidateLayout( false, false );
-}
-
-void CCSCreditsMenu::ApplySchemeSettings( vgui2::IScheme* scheme )
-{
-	vgui2::Frame::ApplySchemeSettings( scheme );
-	SetBgColor( Color( 0, 0, 0, 255 ) );
-}
-
-void CCSCreditsMenu::Activate()
-{
-	vgui2::Frame::Activate();
-	if ( g_pMusicManager->IsPlayingTrack( TRACKTYPE_CREDITS ) )
-		return;
-	if ( g_pBaseUI )
-		g_pBaseUI->HideGameUI();
-	int wide, tall;
-	vgui2::surface()->GetScreenSize( wide, tall );
-	m_panelSpeed = 0.1f;
-	m_panelOffscreenStart = 0;
-	m_startTime = (float)( gEngfuncs.GetAbsoluteTime() + 1 );
-	m_panelHideTime = 1;
-	g_pMusicManager->StartTrack( TRACKTYPE_CREDITS, true );
-	gEngfuncs.pfnClientCmd( "setpause\n" );
-	gViewPortInterface->CloseTutorTextWindow();
-}
+bool CCSCreditsMenu::m_shouldDisconnect;
 
 void CCSCreditsMenu::SetDisconnect( bool disconnectAfter )
 {
 	m_shouldDisconnect = disconnectAfter;
 }
 
-void CCSCreditsMenu::OnCommand( const char* command )
+void CCSCreditsMenu::OnCommand( const char *command )
 {
-	float elapsed = (float)( gEngfuncs.GetAbsoluteTime() - m_startTime );
-	if ( !( elapsed >= 3 ) )
+	float elapsedTime = (float)( gEngfuncs.GetAbsoluteTime() - m_startTime );
+	if ( elapsedTime < 3 )
 		return;
+
 	g_pMusicManager->FadeOutTrack();
 	if ( !stricmp( command, "close" ) )
 	{
@@ -226,7 +274,9 @@ void CCSCreditsMenu::OnCommand( const char* command )
 			g_pCareerUI->OnMatchEndMenuClose( false );
 		}
 		else
+		{
 			gEngfuncs.pfnClientCmd( "unpause\n" );
+		}
 		Close();
 		OnCommand( "CreditsDone" );
 	}

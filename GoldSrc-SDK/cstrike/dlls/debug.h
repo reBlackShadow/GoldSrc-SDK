@@ -11,12 +11,12 @@ enum DebugOutputType
 	DEBUG_ALL		= 0xFFFFFFFF
 };
 
-void UTIL_DPrintf( DebugOutputType outputType, char* format, ... );
-void UTIL_DPrintf( char* format, ... );
-void UTIL_BotDPrintf( char* format, ... );
-void UTIL_CareerDPrintf( char* format, ... );
-void UTIL_TutorDPrintf( char* format, ... );
-void UTIL_StatsDPrintf( char* format, ... );
-void UTIL_HostageDPrintf( char* format, ... );
-void PrintDebugFlag( const char* flag );
-void UTIL_SetDprintfFlags( const char* flag );
+void UTIL_DPrintf( DebugOutputType outputType, char *pszMsg, ... );
+void UTIL_DPrintf( char *pszMsg, ... );
+void UTIL_BotDPrintf( char *pszMsg, ... );
+void UTIL_CareerDPrintf( char *pszMsg, ... );
+void UTIL_TutorDPrintf( char *pszMsg, ... );
+void UTIL_StatsDPrintf( char *pszMsg, ... );
+void UTIL_HostageDPrintf( char *pszMsg, ... );
+void PrintDebugFlag( const char *flagStr );
+void UTIL_SetDprintfFlags( const char *flagStr );

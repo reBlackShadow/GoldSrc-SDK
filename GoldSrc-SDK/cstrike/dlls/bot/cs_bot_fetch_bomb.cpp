@@ -1,37 +1,61 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose:
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #pragma warning( push )
 #pragma warning( disable: 4100 )
 #include "cs_bot.h"
 #pragma warning( pop )
 #include "cs_bot_manager.h"
 
-void FetchBombState::OnEnter( CCSBot *bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Move to the bomb on the floor and pick it up
+ */
+void FetchBombState::OnEnter( CCSBot *me )
 {
-	bot->m_pathLength = 0;
-	bot->m_ladder = NULL;
+	me->DestroyPath();
 }
 
-void FetchBombState::OnUpdate( CCSBot *bot )
+//--------------------------------------------------------------------------------------------------------------
+/**
+ * Move to the bomb on the floor and pick it up
+ */
+void FetchBombState::OnUpdate( CCSBot *me )
 {
 	CBaseEntity *bomb = TheCSBots()->GetLooseBomb();
-	if ( !bomb )
+	if ( bomb )
 	{
-		bot->PrintIfWatched( "Bomb not loose\n" );
-		bot->Idle();
-		return;
-	}
-	if ( !bot->m_pathLength )
-	{
-		const Vector *position = &bomb->pev->origin;
-		CNavArea *area = TheNavAreaGrid.GetNavArea( position );
-		if ( !bot->ComputePath( area, position, SAFEST_ROUTE ) )
+		if ( !me->m_pathLength )
 		{
-			bot->PrintIfWatched( "Fetch bomb pathfind failed\n" );
-			bot->Idle();
+			// build a path to the bomb
+			const Vector *position = &bomb->pev->origin;
+			CNavArea *area = TheNavAreaGrid.GetNavArea( position );
+			if ( me->ComputePath( area, position, SAFEST_ROUTE ) == false )
+			{
+				me->PrintIfWatched( "Fetch bomb pathfind failed\n" );
+				me->Idle();
+			}
 		}
 	}
-	bot->UpdateLookAround( false );
-	if ( bot->UpdatePathMovement( true ) != 0 )
-		bot->Idle();
+	else
+	{
+		// someone picked up the bomb
+		me->PrintIfWatched( "Bomb not loose\n" );
+		me->Idle();
+		return;
+	}
+
+	// look around
+	me->UpdateLookAround( false );
+
+	if ( me->UpdatePathMovement() != CCSBot::PROGRESSING )
+		me->Idle();
 }
 
 const char *FetchBombState::GetName() const

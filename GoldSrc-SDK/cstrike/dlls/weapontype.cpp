@@ -10,6 +10,29 @@
 #endif
 #include "weapontype.h"
 
+
+struct WeaponAliasInfo
+{
+	const char		*alias;
+	WeaponIdType	id;
+};
+
+
+struct WeaponBuyAliasInfo
+{
+	const char		*alias;
+	WeaponIdType	id;
+	const char		*failName;
+};
+
+
+struct WeaponClassAliasInfo
+{
+	const char		*alias;
+	WeaponClassType	id;
+};
+
+
 static const WeaponAliasInfo weaponAliasInfo[] =
 {
 	{ "p228", WEAPON_P228 },
@@ -52,6 +75,7 @@ static const WeaponAliasInfo weaponAliasInfo[] =
 	{ "mp5navy", WEAPON_MP5N },
 	{ NULL, WEAPON_NONE }
 };
+
 
 static const WeaponBuyAliasInfo weaponBuyAliasInfo[] =
 {
@@ -99,6 +123,7 @@ static const WeaponBuyAliasInfo weaponBuyAliasInfo[] =
 	{ "m249", WEAPON_M249, NULL },
 	{ NULL, WEAPON_NONE, NULL }
 };
+
 
 static const WeaponClassAliasInfo weaponClassAliasInfo[] =
 {
@@ -150,36 +175,127 @@ static const WeaponClassAliasInfo weaponClassAliasInfo[] =
 	{ NULL, WEAPONCLASS_NONE }
 };
 
-static WeaponInfoStruct weaponInfo[] =
+
+//--------------------------------------------------------------------------------------------------------
+//
+// Given an alias, return the associated weapon ID
+//
+WeaponIdType AliasToWeaponID( const char *alias )
 {
-	{ WEAPON_P228, P228_PRICE, AMMO_357SIG_PRICE, 13, 13, MAX_AMMO_357SIG, 9, "weapon_p228" },
-	{ WEAPON_GLOCK, GLOCK18_PRICE, AMMO_9MM_PRICE, 30, 20, MAX_AMMO_9MM, 1, "weapon_glock18" },
-	{ WEAPON_GLOCK18, GLOCK18_PRICE, AMMO_9MM_PRICE, 30, 20, MAX_AMMO_9MM, 1, "weapon_glock18" },
-	{ WEAPON_SCOUT, SCOUT_PRICE, AMMO_762MM_PRICE, 30, 10, MAX_AMMO_762NATO, 4, "weapon_scout" },
-	{ WEAPON_XM1014, XM1014_PRICE, AMMO_BUCKSHOT_PRICE, 8, 7, MAX_AMMO_BUCKSHOT, 0, "weapon_xm1014" },
-	{ WEAPON_MAC10, MAC10_PRICE, AMMO_45ACP_PRICE, 12, 30, MAX_AMMO_45ACP, 5, "weapon_mac10" },
-	{ WEAPON_AUG, AUG_PRICE, AMMO_556MM_PRICE, 30, 30, MAX_AMMO_556NATO, 2, "weapon_aug" },
-	{ WEAPON_ELITE, ELITE_PRICE, AMMO_9MM_PRICE, 30, 30, MAX_AMMO_9MM, 1, "weapon_elite" },
-	{ WEAPON_FIVESEVEN, FIVESEVEN_PRICE, AMMO_57MM_PRICE, 50, 20, MAX_AMMO_57MM, 8, "weapon_fiveseven" },
-	{ WEAPON_UMP45, UMP45_PRICE, AMMO_45ACP_PRICE, 12, 25, MAX_AMMO_45ACP, 5, "weapon_ump45" },
-	{ WEAPON_SG550, SG550_PRICE, AMMO_556MM_PRICE, 30, 30, MAX_AMMO_556NATO, 2, "weapon_sg550" },
-	{ WEAPON_GALIL, GALIL_PRICE, AMMO_556MM_PRICE, 30, 35, MAX_AMMO_556NATO, 2, "weapon_galil" },
-	{ WEAPON_FAMAS, FAMAS_PRICE, AMMO_556MM_PRICE, 30, 25, MAX_AMMO_556NATO, 2, "weapon_famas" },
-	{ WEAPON_USP, USP_PRICE, AMMO_45ACP_PRICE, 12, 12, MAX_AMMO_45ACP, 5, "weapon_usp" },
-	{ WEAPON_AWP, AWP_PRICE, AMMO_338MAG_PRICE, 10, 10, MAX_AMMO_338MAGNUM, 7, "weapon_awp" },
-	{ WEAPON_MP5N, MP5NAVY_PRICE, AMMO_9MM_PRICE, 30, 30, MAX_AMMO_9MM, 1, "weapon_mp5navy" },
-	{ WEAPON_M249, M249_PRICE, AMMO_556MM_PRICE, 30, 100, MAX_AMMO_556NATOBOX, 3, "weapon_m249" },
-	{ WEAPON_M3, M3_PRICE, AMMO_BUCKSHOT_PRICE, 8, 8, MAX_AMMO_BUCKSHOT, 0, "weapon_m3" },
-	{ WEAPON_M4A1, M4A1_PRICE, AMMO_556MM_PRICE, 30, 30, MAX_AMMO_556NATO, 2, "weapon_m4a1" },
-	{ WEAPON_TMP, TMP_PRICE, AMMO_9MM_PRICE, 30, 30, MAX_AMMO_9MM, 1, "weapon_tmp" },
-	{ WEAPON_G3SG1, G3SG1_PRICE, AMMO_762MM_PRICE, 30, 20, MAX_AMMO_762NATO, 4, "weapon_g3sg1" },
-	{ WEAPON_DEAGLE, DEAGLE_PRICE, AMMO_50AE_PRICE, 7, 7, MAX_AMMO_50AE, 6, "weapon_deagle" },
-	{ WEAPON_SG552, SG552_PRICE, AMMO_556MM_PRICE, 30, 30, MAX_AMMO_556NATO, 2, "weapon_sg552" },
-	{ WEAPON_AK47, AK47_PRICE, AMMO_762MM_PRICE, 30, 30, MAX_AMMO_762NATO, 4, "weapon_ak47" },
-	{ WEAPON_P90, P90_PRICE, AMMO_57MM_PRICE, 50, 50, MAX_AMMO_57MM, 8, "weapon_p90" },
-	{ WEAPON_SHIELDGUN, SHIELDGUN_PRICE, 0, 0, 0, 0, -1, NULL },
-	{ WEAPON_NONE, 0, 0, 0, 0, 0, -1, NULL }
-};
+	if ( alias )
+	{
+		for ( int i = 0; weaponAliasInfo[i].alias; ++i )
+			if ( !stricmp( weaponAliasInfo[i].alias, alias ) )
+				return weaponAliasInfo[i].id;
+	}
+
+	return WEAPON_NONE;
+}
+
+
+const char *BuyAliasToWeaponID( const char *alias, WeaponIdType &id )
+{
+	if ( alias )
+	{
+		for ( int i = 0; weaponBuyAliasInfo[i].alias; ++i )
+		{
+			if ( !stricmp( weaponBuyAliasInfo[i].alias, alias ) )
+			{
+				id = weaponBuyAliasInfo[i].id;
+				return weaponBuyAliasInfo[i].failName;
+			}
+		}
+	}
+
+	id = WEAPON_NONE;
+	return NULL;
+}
+
+//--------------------------------------------------------------------------------------------------------
+//
+// Given a weapon ID, return its alias
+//
+const char *WeaponIDToAlias( int id )
+{
+	for ( int i = 0; weaponAliasInfo[i].alias; ++i )
+		if ( weaponAliasInfo[i].id == id )
+			return weaponAliasInfo[i].alias;
+
+	return NULL;
+}
+
+
+WeaponClassType AliasToWeaponClass( const char *alias )
+{
+	if ( alias )
+	{
+		for ( int i = 0; weaponClassAliasInfo[i].alias; ++i )
+			if ( !stricmp( weaponClassAliasInfo[i].alias, alias ) )
+				return weaponClassAliasInfo[i].id;
+	}
+
+	return WEAPONCLASS_NONE;
+}
+
+
+WeaponClassType WeaponIDToWeaponClass( int id )
+{
+	return AliasToWeaponClass( WeaponIDToAlias( id ) );
+}
+
+//--------------------------------------------------------------------------------------------------------
+//
+// Return true if given weapon ID is a primary weapon
+//
+bool IsPrimaryWeapon( int id )
+{
+	switch ( id )
+	{
+	case WEAPON_SCOUT:
+	case WEAPON_XM1014:
+	case WEAPON_MAC10:
+	case WEAPON_AUG:
+	case WEAPON_UMP45:
+	case WEAPON_SG550:
+	case WEAPON_GALIL:
+	case WEAPON_FAMAS:
+	case WEAPON_AWP:
+	case WEAPON_MP5N:
+	case WEAPON_M249:
+	case WEAPON_M3:
+	case WEAPON_M4A1:
+	case WEAPON_TMP:
+	case WEAPON_G3SG1:
+	case WEAPON_SG552:
+	case WEAPON_AK47:
+	case WEAPON_P90:
+	case WEAPON_SHIELDGUN:
+		return true;
+	}
+
+	return false;
+}
+
+//--------------------------------------------------------------------------------------------------------
+//
+// Return true if given weapon ID is a secondary weapon
+//
+bool IsSecondaryWeapon( int id )
+{
+	switch ( id )
+	{
+	case WEAPON_P228:
+	case WEAPON_ELITE:
+	case WEAPON_FIVESEVEN:
+	case WEAPON_USP:
+	case WEAPON_GLOCK18:
+	case WEAPON_DEAGLE:
+		return true;
+	}
+
+	return false;
+}
+
 
 AutoBuyInfoStruct g_autoBuyInfo[] =
 {
@@ -220,127 +336,104 @@ AutoBuyInfoStruct g_autoBuyInfo[] =
 	{ (AutoBuyClassType)0, "", "" }
 };
 
-WeaponIdType AliasToWeaponID( const char* alias )
-{
-	if ( !alias )
-		return WEAPON_NONE;
-	for ( int i = 0; weaponAliasInfo[i].alias; ++i )
-	{
-		if ( !stricmp( weaponAliasInfo[i].alias, alias ) )
-			return weaponAliasInfo[i].id;
-	}
-	return WEAPON_NONE;
-}
 
-const char* BuyAliasToWeaponID( const char* alias, WeaponIdType* id )
+static WeaponInfoStruct weaponInfo[] =
 {
-	if ( alias )
-	{
-		for ( int i = 0; weaponBuyAliasInfo[i].alias; ++i )
-		{
-			if ( !stricmp( weaponBuyAliasInfo[i].alias, alias ) )
-			{
-				*id = weaponBuyAliasInfo[i].id;
-				return weaponBuyAliasInfo[i].failName;
-			}
-		}
-	}
-	*id = WEAPON_NONE;
-	return NULL;
-}
+	{ WEAPON_P228, P228_PRICE, AMMO_357SIG_PRICE, 13, P228_MAX_CLIP, MAX_AMMO_357SIG, AMMO_357SIG, "weapon_p228" },
+	{ WEAPON_GLOCK, GLOCK18_PRICE, AMMO_9MM_PRICE, 30, GLOCK18_MAX_CLIP, MAX_AMMO_9MM, AMMO_9MM, "weapon_glock18" },
+	{ WEAPON_GLOCK18, GLOCK18_PRICE, AMMO_9MM_PRICE, 30, GLOCK18_MAX_CLIP, MAX_AMMO_9MM, AMMO_9MM, "weapon_glock18" },
+	{ WEAPON_SCOUT, SCOUT_PRICE, AMMO_762MM_PRICE, 30, SCOUT_MAX_CLIP, MAX_AMMO_762NATO, AMMO_762NATO, "weapon_scout" },
+	{ WEAPON_XM1014, XM1014_PRICE, AMMO_BUCKSHOT_PRICE, 8, XM1014_MAX_CLIP, MAX_AMMO_BUCKSHOT, AMMO_BUCKSHOT, "weapon_xm1014" },
+	{ WEAPON_MAC10, MAC10_PRICE, AMMO_45ACP_PRICE, 12, MAC10_MAX_CLIP, MAX_AMMO_45ACP, AMMO_45ACP, "weapon_mac10" },
+	{ WEAPON_AUG, AUG_PRICE, AMMO_556MM_PRICE, 30, AUG_MAX_CLIP, MAX_AMMO_556NATO, AMMO_556NATO, "weapon_aug" },
+	{ WEAPON_ELITE, ELITE_PRICE, AMMO_9MM_PRICE, 30, ELITE_MAX_CLIP, MAX_AMMO_9MM, AMMO_9MM, "weapon_elite" },
+	{ WEAPON_FIVESEVEN, FIVESEVEN_PRICE, AMMO_57MM_PRICE, 50, FIVESEVEN_MAX_CLIP, MAX_AMMO_57MM, AMMO_57MM, "weapon_fiveseven" },
+	{ WEAPON_UMP45, UMP45_PRICE, AMMO_45ACP_PRICE, 12, UMP45_MAX_CLIP, MAX_AMMO_45ACP, AMMO_45ACP, "weapon_ump45" },
+	{ WEAPON_SG550, SG550_PRICE, AMMO_556MM_PRICE, 30, SG550_MAX_CLIP, MAX_AMMO_556NATO, AMMO_556NATO, "weapon_sg550" },
+	{ WEAPON_GALIL, GALIL_PRICE, AMMO_556MM_PRICE, 30, GALIL_MAX_CLIP, MAX_AMMO_556NATO, AMMO_556NATO, "weapon_galil" },
+	{ WEAPON_FAMAS, FAMAS_PRICE, AMMO_556MM_PRICE, 30, FAMAS_MAX_CLIP, MAX_AMMO_556NATO, AMMO_556NATO, "weapon_famas" },
+	{ WEAPON_USP, USP_PRICE, AMMO_45ACP_PRICE, 12, USP_MAX_CLIP, MAX_AMMO_45ACP, AMMO_45ACP, "weapon_usp" },
+	{ WEAPON_AWP, AWP_PRICE, AMMO_338MAG_PRICE, 10, AWP_MAX_CLIP, MAX_AMMO_338MAGNUM, AMMO_338MAGNUM, "weapon_awp" },
+	{ WEAPON_MP5N, MP5NAVY_PRICE, AMMO_9MM_PRICE, 30, MP5N_MAX_CLIP, MAX_AMMO_9MM, AMMO_9MM, "weapon_mp5navy" },
+	{ WEAPON_M249, M249_PRICE, AMMO_556MM_PRICE, 30, M249_MAX_CLIP, MAX_AMMO_556NATOBOX, AMMO_556NATOBOX, "weapon_m249" },
+	{ WEAPON_M3, M3_PRICE, AMMO_BUCKSHOT_PRICE, 8, M3_MAX_CLIP, MAX_AMMO_BUCKSHOT, AMMO_BUCKSHOT, "weapon_m3" },
+	{ WEAPON_M4A1, M4A1_PRICE, AMMO_556MM_PRICE, 30, M4A1_MAX_CLIP, MAX_AMMO_556NATO, AMMO_556NATO, "weapon_m4a1" },
+	{ WEAPON_TMP, TMP_PRICE, AMMO_9MM_PRICE, 30, TMP_MAX_CLIP, MAX_AMMO_9MM, AMMO_9MM, "weapon_tmp" },
+	{ WEAPON_G3SG1, G3SG1_PRICE, AMMO_762MM_PRICE, 30, G3SG1_MAX_CLIP, MAX_AMMO_762NATO, AMMO_762NATO, "weapon_g3sg1" },
+	{ WEAPON_DEAGLE, DEAGLE_PRICE, AMMO_50AE_PRICE, 7, DEAGLE_MAX_CLIP, MAX_AMMO_50AE, AMMO_50AE, "weapon_deagle" },
+	{ WEAPON_SG552, SG552_PRICE, AMMO_556MM_PRICE, 30, SG552_MAX_CLIP, MAX_AMMO_556NATO, AMMO_556NATO, "weapon_sg552" },
+	{ WEAPON_AK47, AK47_PRICE, AMMO_762MM_PRICE, 30, AK47_MAX_CLIP, MAX_AMMO_762NATO, AMMO_762NATO, "weapon_ak47" },
+	{ WEAPON_P90, P90_PRICE, AMMO_57MM_PRICE, 50, P90_MAX_CLIP, MAX_AMMO_57MM, AMMO_57MM, "weapon_p90" },
+	{ WEAPON_SHIELDGUN, SHIELDGUN_PRICE, 0, 0, 0, 0, -1, NULL },
+	{ WEAPON_NONE, 0, 0, 0, 0, 0, -1, NULL }
+};
 
-const char* WeaponIDToAlias( int id )
-{
-	for ( int i = 0; weaponAliasInfo[i].alias; ++i )
-	{
-		if ( weaponAliasInfo[i].id == id )
-			return weaponAliasInfo[i].alias;
-	}
-	return NULL;
-}
 
-WeaponClassType AliasToWeaponClass( const char* alias )
-{
-	if ( !alias )
-		return WEAPONCLASS_NONE;
-	for ( int i = 0; weaponClassAliasInfo[i].alias; ++i )
-	{
-		if ( !stricmp( weaponClassAliasInfo[i].alias, alias ) )
-			return weaponClassAliasInfo[i].id;
-	}
-	return WEAPONCLASS_NONE;
-}
-
-WeaponClassType WeaponIDToWeaponClass( int id )
-{
-	return AliasToWeaponClass( WeaponIDToAlias( id ) );
-}
-
-bool IsPrimaryWeapon( int id )
-{
-	switch ( id )
-	{
-	case WEAPON_SCOUT:
-	case WEAPON_XM1014:
-	case WEAPON_MAC10:
-	case WEAPON_AUG:
-	case WEAPON_UMP45:
-	case WEAPON_SG550:
-	case WEAPON_GALIL:
-	case WEAPON_FAMAS:
-	case WEAPON_AWP:
-	case WEAPON_MP5N:
-	case WEAPON_M249:
-	case WEAPON_M3:
-	case WEAPON_M4A1:
-	case WEAPON_TMP:
-	case WEAPON_G3SG1:
-	case WEAPON_SG552:
-	case WEAPON_AK47:
-	case WEAPON_P90:
-	case WEAPON_SHIELDGUN:
-		return true;
-	default:
-		return false;
-	}
-}
-
-bool IsSecondaryWeapon( int id )
-{
-	switch ( id )
-	{
-	case WEAPON_P228:
-	case WEAPON_ELITE:
-	case WEAPON_FIVESEVEN:
-	case WEAPON_USP:
-	case WEAPON_GLOCK18:
-	case WEAPON_DEAGLE:
-		return true;
-	default:
-		return false;
-	}
-}
-
-const WeaponInfoStruct* GetWeaponInfo( int weaponID )
+const WeaponInfoStruct *GetWeaponInfo( int weaponID )
 {
 	for ( int i = 0; weaponInfo[i].id; ++i )
-	{
 		if ( weaponInfo[i].id == weaponID )
 			return &weaponInfo[i];
-	}
+
 	return NULL;
 }
+
 
 bool CanBuyWeaponByMaptype( int playerTeam, WeaponIdType weaponID, bool useAssasinationRestrictions )
 {
+	if ( useAssasinationRestrictions )
+	{
+		if ( playerTeam == 2 )
+		{
+			switch ( weaponID )
+			{
+			case WEAPON_P228:
+			case WEAPON_XM1014:
+			case WEAPON_AUG:
+			case WEAPON_FIVESEVEN:
+			case WEAPON_UMP45:
+			case WEAPON_SG550:
+			case WEAPON_FAMAS:
+			case WEAPON_USP:
+			case WEAPON_GLOCK18:
+			case WEAPON_MP5N:
+			case WEAPON_M249:
+			case WEAPON_M3:
+			case WEAPON_M4A1:
+			case WEAPON_TMP:
+			case WEAPON_DEAGLE:
+			case WEAPON_P90:
+			case WEAPON_SHIELDGUN:
+				return true;
+			}
+		}
+		else if ( playerTeam == 1 )
+		{
+			switch ( weaponID )
+			{
+			case WEAPON_P228:
+			case WEAPON_MAC10:
+			case WEAPON_ELITE:
+			case WEAPON_UMP45:
+			case WEAPON_GALIL:
+			case WEAPON_USP:
+			case WEAPON_GLOCK18:
+			case WEAPON_AWP:
+			case WEAPON_DEAGLE:
+			case WEAPON_AK47:
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	if ( playerTeam == 2 )
 	{
 		switch ( weaponID )
 		{
-		case WEAPON_SCOUT:
-		case WEAPON_AWP:
-			return !useAssasinationRestrictions;
 		case WEAPON_P228:
+		case WEAPON_SCOUT:
 		case WEAPON_XM1014:
 		case WEAPON_AUG:
 		case WEAPON_FIVESEVEN:
@@ -349,6 +442,7 @@ bool CanBuyWeaponByMaptype( int playerTeam, WeaponIdType weaponID, bool useAssas
 		case WEAPON_FAMAS:
 		case WEAPON_USP:
 		case WEAPON_GLOCK18:
+		case WEAPON_AWP:
 		case WEAPON_MP5N:
 		case WEAPON_M249:
 		case WEAPON_M3:
@@ -358,18 +452,15 @@ bool CanBuyWeaponByMaptype( int playerTeam, WeaponIdType weaponID, bool useAssas
 		case WEAPON_P90:
 		case WEAPON_SHIELDGUN:
 			return true;
-		default:
-			return false;
 		}
 	}
-	if ( playerTeam != 1 )
-		return false;
-
-	if ( useAssasinationRestrictions )
+	else if ( playerTeam == 1 )
 	{
 		switch ( weaponID )
 		{
 		case WEAPON_P228:
+		case WEAPON_SCOUT:
+		case WEAPON_XM1014:
 		case WEAPON_MAC10:
 		case WEAPON_ELITE:
 		case WEAPON_UMP45:
@@ -377,36 +468,17 @@ bool CanBuyWeaponByMaptype( int playerTeam, WeaponIdType weaponID, bool useAssas
 		case WEAPON_USP:
 		case WEAPON_GLOCK18:
 		case WEAPON_AWP:
+		case WEAPON_MP5N:
+		case WEAPON_M249:
+		case WEAPON_M3:
+		case WEAPON_G3SG1:
 		case WEAPON_DEAGLE:
+		case WEAPON_SG552:
 		case WEAPON_AK47:
+		case WEAPON_P90:
 			return true;
-		default:
-			return false;
 		}
 	}
 
-	switch ( weaponID )
-	{
-	case WEAPON_P228:
-	case WEAPON_SCOUT:
-	case WEAPON_XM1014:
-	case WEAPON_MAC10:
-	case WEAPON_ELITE:
-	case WEAPON_UMP45:
-	case WEAPON_GALIL:
-	case WEAPON_USP:
-	case WEAPON_GLOCK18:
-	case WEAPON_AWP:
-	case WEAPON_MP5N:
-	case WEAPON_M249:
-	case WEAPON_M3:
-	case WEAPON_G3SG1:
-	case WEAPON_DEAGLE:
-	case WEAPON_SG552:
-	case WEAPON_AK47:
-	case WEAPON_P90:
-		return true;
-	default:
-		return false;
-	}
+	return false;
 }

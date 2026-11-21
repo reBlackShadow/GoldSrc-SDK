@@ -20,6 +20,18 @@
 
 class CBasePlayer;
 
+enum shieldgun_e
+{
+	SHIELDGUN_IDLE = 0,
+	SHIELDGUN_SHOOT1,
+	SHIELDGUN_SHOOT2,
+	SHIELDGUN_SHOOT_EMPTY,
+	SHIELDGUN_RELOAD,
+	SHIELDGUN_DRAW,
+	SHIELDGUN_DRAWN_IDLE,
+	SHIELDGUN_UP,
+	SHIELDGUN_DOWN,
+};
 
 // constant items
 #define ITEM_HEALTHKIT		1
@@ -95,6 +107,8 @@ typedef enum
 	BULLET_MONSTER_9MM,
 	BULLET_MONSTER_MP5,
 	BULLET_MONSTER_12MM,
+
+	//GOOSEMAN's new bullets
 	BULLET_PLAYER_45ACP,
 	BULLET_PLAYER_338MAG,
 	BULLET_PLAYER_762MM,
@@ -532,7 +546,7 @@ public:
 	BOOL Deploy();
 	void Reload();
 	void WeaponIdle();
-	float GetMaxSpeed() { return 230; }
+	float GetMaxSpeed();
 	BOOL UseDecrement() { return TRUE; }
 
 private:
@@ -1161,7 +1175,6 @@ extern short g_sModelIndexFireball4;
 extern short g_sModelIndexRadio;
 extern short g_sModelIndexCTGhost;
 extern short g_sModelIndexTGhost;
-extern short g_sModelIndexC4Glow;
 
 BOOL	CanAttack( float attack_time, float curtime, BOOL isPredicted );
 void	ClearMultiDamage();

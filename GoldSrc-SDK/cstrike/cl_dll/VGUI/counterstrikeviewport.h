@@ -119,8 +119,4 @@ private:
 
 extern VGuiLibraryInterface_t clientInterface;
 
-int GetAlternateProportionalValueFromNormal( int normalizedValue );
-int GetAlternateProportionalValueFromScaled( int scaledValue );
-void RepositionControl( vgui2::Panel* panel );
-
 #endif

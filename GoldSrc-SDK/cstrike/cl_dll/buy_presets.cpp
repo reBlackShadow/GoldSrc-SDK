@@ -1,66 +1,90 @@
+//====== Copyright © 1996-2005, Valve Corporation, All rights reserved. =======
+//
+// Purpose:
+//
+//=============================================================================
+
 #include "buy_presets.h"
 #include "hud.h"
+#include "cl_util.h"
 #include "buy_preset_debug.h"
 #include "game_controls/iviewport.h"
 #include "vgui/KeyValues.h"
 #include "vgui_controls/Controls.h"
 #include "parsemsg.h"
+#include "shared_util.h"
 #include <stdlib.h>
 #include <string.h>
 
-BuyPresetManager* TheBuyPresets;
-cvar_t* cl_preset_debug;
+BuyPresetManager *TheBuyPresets;
 
-int __MsgFunc_ItemStatus( const char*, int size, void* buffer )
+cvar_t *cl_preset_debug;
+
+//--------------------------------------------------------------------------------------------------------------
+int __MsgFunc_ItemStatus( const char *, int iSize, void *pbuf )
 {
-	BEGIN_READ( buffer, size );
+	BEGIN_READ( pbuf, iSize );
 	int items = READ_BYTE();
 	TheBuyPresets->SetNightvision( ( items & 1 ) != 0 );
 	TheBuyPresets->SetDefuser( ( items & 2 ) != 0 );
+
 	return 0;
 }
 
-void __CmdFunc_BuyPresetEdit()
+//--------------------------------------------------------------------------------------------------------------
+void __CmdFunc_BuyPresetEdit( void )
 {
-	if ( gViewPortInterface && gViewPortInterface->GetCurrentMenuID() != 38
+	if ( gViewPortInterface
+		&& gViewPortInterface->GetCurrentMenuID() != 38
 		&& gViewPortInterface->GetCurrentMenuID() != 39 )
 	{
 		ShowBuyPresetMainMenu( true, REOPEN_NO );
 	}
 }
 
-void __CmdFunc_BuyPreset()
+//--------------------------------------------------------------------------------------------------------------
+void __CmdFunc_BuyPreset( void )
 {
-	if ( gEngfuncs.Cmd_Argc() == 2 )
+	if ( gEngfuncs.Cmd_Argc() != 2 )
 	{
-		int index = atoi( gEngfuncs.Cmd_Argv( 1 ) ) - 1;
-		if ( index >= 0 && index < TheBuyPresets->GetNumPresets() )
-		{
-			TheBuyPresets->PurchasePreset( index, false );
-			return;
-		}
-
-		if ( IsPresetDebuggingEnabled() )
-			gEngfuncs.Con_DPrintf( "buy_preset: preset %d doesn't exist\n", index );
-	}
-	else if ( IsPresetDebuggingEnabled() )
-	{
-		gEngfuncs.Con_DPrintf( "buy_preset: no preset specified\n" );
+		if ( IsPresetDebuggingEnabled() ) gEngfuncs.Con_DPrintf( "buy_preset: no preset specified\n" );
+		if ( TheBuyPresets->GetNumPresets() )
+			gEngfuncs.Con_Printf( "usage:  buy_preset <1...%d>\n", TheBuyPresets->GetNumPresets() );
+		else
+			gEngfuncs.Con_Printf( "buy_preset: no presets are defined\n" );
+		PlaySound( "common/wpn_select.wav", 1 );
+		return;
 	}
 
-	if ( TheBuyPresets->GetNumPresets() )
-		gEngfuncs.Con_Printf( "usage:  buy_preset <1...%d>\n", TheBuyPresets->GetNumPresets() );
-	else
-		gEngfuncs.Con_Printf( "buy_preset: no presets are defined\n" );
+	int presetIndex = atoi( gEngfuncs.Cmd_Argv( 1 ) ) - 1;
+	if ( presetIndex < 0 || presetIndex >= TheBuyPresets->GetNumPresets() )
+	{
+		if ( IsPresetDebuggingEnabled() ) gEngfuncs.Con_DPrintf( "buy_preset: preset %d doesn't exist\n", presetIndex );
+		if ( TheBuyPresets->GetNumPresets() )
+			gEngfuncs.Con_Printf( "usage:  buy_preset <1...%d>\n", TheBuyPresets->GetNumPresets() );
+		else
+			gEngfuncs.Con_Printf( "buy_preset: no presets are defined\n" );
+		PlaySound( "common/wpn_select.wav", 1 );
+		return;
+	}
 
-	gEngfuncs.pfnPlaySoundByName( "common/wpn_select.wav", 1.0f );
+	TheBuyPresets->PurchasePreset( presetIndex, false );
 }
 
-BuyPresetManager::BuyPresetManager()
+//--------------------------------------------------------------------------------------------------------------
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Creates the BuyPresetManager singleton
+ */
+BuyPresetManager::BuyPresetManager( void )
 {
-	ResetItems();
+	m_hasNightvision = false;
+	m_hasDefuser = false;
+
 	m_rebuyString = NULL;
+
 	Reset();
+
 	gEngfuncs.pfnHookUserMsg( "ItemStatus", __MsgFunc_ItemStatus );
 
 	if ( gHUD.IsGame( "czero" ) )
@@ -70,134 +94,12 @@ BuyPresetManager::BuyPresetManager()
 	}
 }
 
-void BuyPresetManager::Save()
-{
-	new KeyValues( "Presets" );
-	KeyValues* data = new KeyValues( "Presets" );
-	for ( BuyPresetList::iterator preset = m_presets.begin(); preset != m_presets.end(); ++preset )
-		preset->Save( data );
-
-	data->SaveToFile( vgui2::filesystem(), "BuyPresets.vdf", NULL );
-	data->deleteThis();
-}
-
-const BuyPreset* BuyPresetManager::GetPreset( int index ) const
-{
-	if ( index >= 0 && (unsigned int)index < m_presets.size() )
-		return &m_presets[index];
-
-	return NULL;
-}
-
-BuyPreset* BuyPresetManager::GetEditPreset( int index )
-{
-	if ( index >= 0 && (unsigned int)index < m_editPresets.size() )
-		return &m_editPresets[index];
-
-	return NULL;
-}
-
-void BuyPresetManager::PurchasePreset( int presetIndex, bool withCareer )
-{
-	if ( presetIndex < 0 || (unsigned int)presetIndex >= m_presets.size() )
-	{
-		if ( IsPresetDebuggingEnabled() )
-			gEngfuncs.Con_DPrintf( "buy_preset: preset %d doesn't exist.\n", presetIndex );
-
-		gEngfuncs.pfnPlaySoundByName( "common/wpn_select.wav", 1.0f );
-		return;
-	}
-
-	const BuyPreset& preset = m_presets[presetIndex];
-	int setIndex;
-	for ( setIndex = 0; setIndex < preset.GetNumSets(); ++setIndex )
-	{
-		const WeaponSet* itemSet = preset.GetSet( setIndex );
-		if ( !itemSet )
-			continue;
-
-		WeaponSet currentSet;
-		int currentCost;
-		itemSet->GetCurrent( currentCost, currentSet, withCareer );
-		if ( currentCost > 0 )
-		{
-			if ( IsPresetDebuggingEnabled() )
-			{
-				gEngfuncs.Con_DPrintf( "buy_preset: buying %ls for a total of $%d.\n",
-					preset.GetName(), currentCost );
-			}
-
-			char commands[BUY_PRESET_COMMAND_LEN];
-			currentSet.GenerateBuyCommands( commands );
-			if ( IsPresetDebuggingEnabled() )
-				gEngfuncs.Con_DPrintf( "%s\n", commands );
-
-			gEngfuncs.pfnClientCmd( commands );
-			return;
-		}
-
-		if ( currentCost == 0 )
-			break;
-	}
-
-	if ( IsPresetDebuggingEnabled() )
-	{
-		if ( setIndex == 0 && preset.GetNumSets() )
-			gEngfuncs.Con_DPrintf( "buy_preset: already have a complete %ls set.\n", preset.GetName() );
-		else
-			gEngfuncs.Con_DPrintf( "buy_preset: can't afford anything better from %ls.\n", preset.GetName() );
-	}
-
-	gEngfuncs.pfnPlaySoundByName( "common/wpn_moveselect.wav", 1.0f );
-}
-
-const char* BuyPresetManager::GetRebuyString()
-{
-	if ( m_rebuyString )
-		return m_rebuyString;
-
-	char* data = (char*)gEngfuncs.COM_LoadFile( "rebuy.txt", 5, NULL );
-	if ( !data )
-		return "";
-
-	char token[1024];
-	char rebuystring[1024] = { 0 };
-	char* remainder = gEngfuncs.COM_ParseFile( data, token );
-	while ( remainder )
-	{
-		strncat( rebuystring, token, sizeof( rebuystring ) - strlen( rebuystring ) - 1 );
-		remainder = gEngfuncs.COM_ParseFile( remainder, token );
-		if ( remainder )
-			strncat( rebuystring, " ", sizeof( rebuystring ) - strlen( rebuystring ) - 1 );
-	}
-
-	gEngfuncs.COM_FreeFile( data );
-	m_rebuyString = new char[strlen( rebuystring ) + 1];
-	strcpy( m_rebuyString, rebuystring );
-	return m_rebuyString;
-}
-
-int BuyPresetManager::GetAutobuyPresetIndex() const
-{
-	return -1;
-}
-
-void BuyPresetManager::ResetEditToDefaults()
-{
-	m_editPresets.clear();
-	KeyValues* data = new KeyValues( "Presets" );
-	data->LoadFromFile( vgui2::filesystem(), "BuyPresetsDefault.vdf", NULL );
-	for ( KeyValues* values = data->GetFirstSubKey(); values; values = values->GetNextKey() )
-	{
-		BuyPreset preset;
-		preset.Parse( values );
-		m_editPresets.push_back( preset );
-	}
-
-	data->deleteThis();
-}
-
-void BuyPresetManager::Reset()
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Resets the BuyPresetManager, loading BuyPresets from disk.  If no presets are defined, it loads the
+ *  default presets instead.
+ */
+void BuyPresetManager::Reset( void )
 {
 	m_presets.clear();
 	if ( m_rebuyString )
@@ -206,22 +108,29 @@ void BuyPresetManager::Reset()
 		m_rebuyString = NULL;
 	}
 
+	KeyValues *data;
+	KeyValues *presetKey;
 	m_presets.clear();
-	KeyValues* data = new KeyValues( "Presets" );
+	data = new KeyValues( "Presets" );
 	data->LoadFromFile( vgui2::filesystem(), "BuyPresets.vdf", NULL );
-	for ( KeyValues* values = data->GetFirstSubKey(); values; values = values->GetNextKey() )
+
+	presetKey = data->GetFirstSubKey();
+	while ( presetKey )
 	{
 		BuyPreset preset;
-		preset.Parse( values );
+		preset.Parse( presetKey );
 		m_presets.push_back( preset );
+
+		presetKey = presetKey->GetNextKey();
 	}
 
-	if ( m_presets.empty() )
+	if ( !m_presets.size() )
 	{
 		ResetEditToDefaults();
-		m_presets = m_editPresets;
+		SetPresets( GetEditPresets() );
 	}
 
+	// Guarantee we have at least this many presets, even if they are blank
 	while ( m_presets.size() < NUM_PRESETS )
 	{
 		BuyPreset preset;
@@ -231,3 +140,187 @@ void BuyPresetManager::Reset()
 	data->deleteThis();
 	m_editPresets = m_presets;
 }
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Loads the default presets into the editing presets (e.g. when hitting the "Use Defaults" button)
+ */
+void BuyPresetManager::ResetEditToDefaults( void )
+{
+	m_editPresets.clear();
+	KeyValues *data;
+	KeyValues *presetKey;
+	data = new KeyValues( "Presets" );
+	data->LoadFromFile( vgui2::filesystem(), "BuyPresetsDefault.vdf", NULL );
+
+	presetKey = data->GetFirstSubKey();
+	while ( presetKey )
+	{
+		BuyPreset preset;
+		preset.Parse( presetKey );
+		m_editPresets.push_back( preset );
+
+		presetKey = presetKey->GetNextKey();
+	}
+
+	data->deleteThis();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Saves the current BuyPresets to disk
+ */
+void BuyPresetManager::Save( void )
+{
+	KeyValues *data;
+
+	data = new KeyValues( "Presets" );
+
+	data = new KeyValues( "Presets" );
+	for ( BuyPresetListIt it = m_presets.begin(); it != m_presets.end(); ++it )
+	{
+		it->Save( data );
+	}
+	data->SaveToFile( vgui2::filesystem(), "BuyPresets.vdf", NULL );
+	data->deleteThis();
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Returns the specified "live" preset, or NULL if it doesn't exist
+ */
+const BuyPreset *BuyPresetManager::GetPreset( int index ) const
+{
+	if ( index < 0 || (unsigned int)index >= m_presets.size() )
+	{
+		return NULL;
+	}
+
+	return &( m_presets[index] );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Returns the specified editing preset, or NULL if it doesn't exist
+ */
+BuyPreset *BuyPresetManager::GetEditPreset( int index )
+{
+	if ( index < 0 || (unsigned int)index >= m_editPresets.size() )
+	{
+		return NULL;
+	}
+
+	return &( m_editPresets[index] );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+/**
+ *  Generates and sends buy commands to buy a specific preset
+ */
+void BuyPresetManager::PurchasePreset( int presetIndex, bool withCareer )
+{
+	if ( presetIndex >= 0 && (unsigned int)presetIndex < m_presets.size() )
+	{
+		const BuyPreset *preset = &( m_presets[presetIndex] );
+
+		int setIndex;
+		for ( setIndex = 0; setIndex < preset->GetNumSets(); ++setIndex )
+		{
+			// Try to buy this weapon set.
+			const WeaponSet *itemSet = preset->GetSet( setIndex );
+			if ( itemSet )
+			{
+				int currentCost;
+				WeaponSet currentSet;
+				itemSet->GetCurrent( currentCost, currentSet, withCareer );
+				if ( currentCost > 0 )
+				{
+					if ( IsPresetDebuggingEnabled() ) gEngfuncs.Con_DPrintf( "buy_preset: buying %ls for a total of $%d.\n",
+						preset->GetName(),
+						currentCost );
+					char buf[BUY_PRESET_COMMAND_LEN];
+					currentSet.GenerateBuyCommands( buf );
+
+					// Send completed string
+					if ( IsPresetDebuggingEnabled() ) gEngfuncs.Con_DPrintf( "%s\n", buf );
+					gEngfuncs.pfnClientCmd( buf );
+					return;
+				}
+				else if ( currentCost == 0 )
+				{
+					// We have everything already.  Let the player know.
+					if ( setIndex == 0 )
+					{
+						if ( IsPresetDebuggingEnabled() ) gEngfuncs.Con_DPrintf( "buy_preset: already have a complete %ls set.\n", preset->GetName() );
+					}
+					else
+					{
+						if ( IsPresetDebuggingEnabled() ) gEngfuncs.Con_DPrintf( "buy_preset: can't afford anything better from %ls.\n", preset->GetName() );
+					}
+					PlaySound( "common/wpn_moveselect.wav", 1 );
+					return;
+				}
+			}
+		}
+		if ( IsPresetDebuggingEnabled() ) gEngfuncs.Con_DPrintf( "buy_preset: can't afford anything better from %ls.\n", preset->GetName() );
+		PlaySound( "common/wpn_moveselect.wav", 1 );
+		return;
+	}
+
+	// We failed to buy anything.  Let the player know.
+	if ( IsPresetDebuggingEnabled() ) gEngfuncs.Con_DPrintf( "buy_preset: preset %d doesn't exist.\n", presetIndex );
+	PlaySound( "common/wpn_select.wav", 1 );
+}
+
+//--------------------------------------------------------------------------------------------------------------
+const char *BuyPresetManager::GetRebuyString( void )
+{
+	if ( m_rebuyString )
+		return m_rebuyString;
+
+	const int BufLen = 1024;
+
+	char *fileBuffer = (char *)gEngfuncs.COM_LoadFile( "rebuy.txt", 5, NULL );
+	char token[BufLen];
+	if ( !fileBuffer )
+	{
+		return "";
+	}
+
+	char *remainder = fileBuffer;
+
+	char rebuystring[BufLen] = { 0 };
+	remainder = gEngfuncs.COM_ParseFile( remainder, token );
+
+	bool first = true;
+
+	while ( remainder )
+	{
+		if ( first )
+		{
+			first = false;
+		}
+		else
+		{
+			strncat( rebuystring, " ", BufLen );
+		}
+
+		strncat( rebuystring, token, BufLen );
+
+		remainder = gEngfuncs.COM_ParseFile( remainder, token );
+	}
+
+	gEngfuncs.COM_FreeFile( fileBuffer );
+
+	m_rebuyString = CloneString( rebuystring );
+
+	return m_rebuyString;
+}
+
+//--------------------------------------------------------------------------------------------------------------
+int BuyPresetManager::GetAutobuyPresetIndex( void ) const
+{
+	return -1;
+}
+
+//--------------------------------------------------------------------------------------------------------------

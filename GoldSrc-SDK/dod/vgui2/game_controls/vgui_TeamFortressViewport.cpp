@@ -272,7 +272,7 @@ vgui2::HScheme TeamFortressViewport::GetViewPortScheme()
 
 vgui2::VPANEL TeamFortressViewport::GetViewPortPanel()
 {
-	return m_pBackGround->GetVPanel();
+	return m_pBackGround->GetVParent();
 }
 
 void TeamFortressViewport::HideBackGround()

@@ -4,7 +4,7 @@
 #include "cvardef.h"
 #include "tutor_base_tutor.h"
 
-extern CBaseTutor*	TheTutor;
+extern CBaseTutor	*TheTutor;
 
 extern cvar_t	cv_tutor_message_repeats;
 extern cvar_t	cv_tutor_debug_level;
@@ -18,7 +18,7 @@ extern cvar_t	cv_tutor_message_character_display_time_coefficient;
 extern cvar_t	cv_tutor_hint_interval_time;
 
 void	InstallTutor( bool start );
-void	MonitorTutorStatus();
-void	Tutor_RegisterCVars();
+void	MonitorTutorStatus( void );
+void	Tutor_RegisterCVars( void );
 
 #endif

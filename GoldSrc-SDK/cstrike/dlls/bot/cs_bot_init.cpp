@@ -1,9 +1,18 @@
+//========= Copyright (c) 1996-2002, Valve LLC, All rights reserved. ============
+//
+// Purpose: 
+//
+// $NoKeywords: $
+//=============================================================================
+
+// Author: Michael S. Booth (mike@turtlerockstudios.com), 2003
+
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
 #include "cs_bot_manager.h"
 
-CBotManager* TheBots = NULL;
+CBotManager *TheBots = NULL;
 
 cvar_t cv_bot_traceview = { "bot_traceview", "0", FCVAR_SERVER, 0.0f, NULL };
 cvar_t cv_bot_stop = { "bot_stop", "0", FCVAR_SERVER, 0.0f, NULL };
@@ -35,23 +44,27 @@ cvar_t cv_bot_defer_to_human = { "bot_defer_to_human", "0", FCVAR_SERVER, 0.0f, 
 cvar_t cv_bot_chatter = { "bot_chatter", "normal", FCVAR_SERVER, 0.0f, NULL };
 cvar_t cv_bot_profile_db = { "bot_profile_db", "BotProfile.db", FCVAR_SERVER, 0.0f, NULL };
 
-void InstallBotControl()
+//--------------------------------------------------------------------------------------------------------------
+void InstallBotControl( void )
 {
 	if ( TheBots != NULL )
 	{
 		TheBots->~CBotManager();
 		::operator delete( TheBots );
 	}
+
 	TheBots = new CCSBotManager;
 }
 
-void Bot_ServerCommand()
+//--------------------------------------------------------------------------------------------------------------
+void Bot_ServerCommand( void )
 {
 	if ( TheBots != NULL )
 		TheBots->ServerCommand( CMD_ARGV( 0 ) );
 }
 
-void Bot_RegisterCvars()
+//--------------------------------------------------------------------------------------------------------------
+void Bot_RegisterCvars( void )
 {
 	if ( !UTIL_IsGame( "czero" ) )
 		return;
